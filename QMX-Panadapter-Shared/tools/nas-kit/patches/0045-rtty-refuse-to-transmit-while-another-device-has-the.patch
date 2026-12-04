@@ -1,4 +1,4 @@
-From 8a4d37956aa8a2fc7fbdef8061c1ac8913719ee7 Mon Sep 17 00:00:00 2001
+From c04f5f5fc3d9825031c6ff24b27f4f636b58eaa9 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 15 Nov 2026 08:25:57 -0600
 Subject: [PATCH 45/54] rtty: refuse to transmit while another device has the

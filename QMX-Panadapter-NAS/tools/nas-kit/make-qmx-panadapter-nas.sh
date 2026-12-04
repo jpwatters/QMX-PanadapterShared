@@ -52,7 +52,7 @@ ARCHIVE="$SRC/.qmx-panadapter-archive"
 KIT="$(cd "$(dirname "$0")" && pwd)"
 PATCHES="$KIT/patches"
 TESTED_BASE=""                  # release this patch series was hardware-tested on ("" = not yet)
-SERIES_BASE="v2.1.2"           # release the patches were made against (fetched too, for git am --3way)
+SERIES_BASE="v2.2.0"           # release the patches were made against (fetched too, for git am --3way)
 STAMP=".qmx-nas-build"          # in each tree: what it was built from
 TESTED=".qmx-nas-tested"        # in each tree: when it was marked tested
 BRANCH="network-radio"
@@ -154,7 +154,50 @@ status() {
     done
 }
 
+# Apply the series on SERIES_BASE and rebase it onto the new release (see the
+# caller). Leaves $BRANCH at the result and returns 0, or returns 1 with the
+# download as it was. Args: folder, release, git name, git email.
+rebase_fallback() {
+    local dir="$1" ref="$2" name="$3" email="$4" base target
+    base="$(git -C "$dir" rev-parse --verify --quiet "refs/tags/$SERIES_BASE^{commit}")" || return 1
+    target="$(git -C "$dir" rev-parse --verify --quiet HEAD)" || return 1
+    say "  trying again: the series on $SERIES_BASE, rebased onto $ref ..."
+    if ! ( cd "$dir" && git checkout --quiet --detach "$base" \
+           && git -c user.name="$name" -c user.email="$email" \
+                  am --quiet --3way --committer-date-is-author-date "$PATCHES"/*.patch ); then
+        ( cd "$dir" && git am --abort >/dev/null 2>&1; git checkout --quiet -f "$BRANCH" )
+        say "  the series does not even apply to $SERIES_BASE"
+        return 1
+    fi
+    if ! ( cd "$dir" && git -c user.name="$name" -c user.email="$email" \
+           rebase --quiet --onto "$target" "$base" >/dev/null 2>&1 ); then
+        local stop; stop="$(cd "$dir" && git diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ')"
+        ( cd "$dir" && git rebase --abort >/dev/null 2>&1; git checkout --quiet -f "$BRANCH" )
+        say "  the rebase stopped on a real conflict${stop:+ in: $stop}"
+        return 1
+    fi
+    ( cd "$dir" && git checkout --quiet -B "$BRANCH" ) || return 1
+    local py; py="$(command -v python3 || true)"
+    if [ -z "$py" ]; then
+        say "  no python3 to check settings bits and drawer sections - not accepting the rebase"
+        ( cd "$dir" && git checkout --quiet -B "$BRANCH" "$target" )
+        return 1
+    fi
+    local c out
+    for c in check_dirty_bits check_drawer_sections; do
+        [ -f "$dir/tools/$c.py" ] || continue
+        if ! out="$(cd "$dir" && "$py" "tools/$c.py" 2>&1)"; then
+            say "  merged, but $c found a clash:"
+            printf '%s\n' "$out" | tail -5 | sed 's/^/    /'
+            ( cd "$dir" && git checkout --quiet -B "$BRANCH" "$target" )
+            return 1
+        fi
+    done
+    return 0
+}
+
 mark_tested() {
+
     [ -d "$NAS/.git" ] || die "$NAS does not exist - build it first"
     printf '%s (marked by %s)\n' "$(now)" "$(id -un)" > "$NAS/$TESTED"
     say "Marked $NAS as tested."
@@ -232,6 +275,18 @@ build() {
              am --quiet --3way --committer-date-is-author-date "$PATCHES"/*.patch ); then
         local bad; bad="$(cd "$tmp" && git am --show-current-patch 2>/dev/null | sed -n 's/^Subject: //p' | head -1)"
         ( cd "$tmp" && git am --abort >/dev/null 2>&1 )
+        # git am --3way can only merge a patch whose "before" files exist in the
+        # download, and a patch made on top of earlier ones names files (README
+        # above all) that never exist once upstream has changed them: "sha1
+        # information is lacking". So try again the way a port is done by hand:
+        # apply the series on the release it was made against, where every patch
+        # fits, then rebase it onto the new release - a real three-way merge for
+        # each patch. Only a clean rebase is accepted, and only if upstream's own
+        # checks then find no settings bit or drawer section used twice (a clash
+        # git cannot see: both sides add a different line with the same number).
+        if [ -n "$SERIES_BASE" ] && [ "$SERIES_BASE" != "$ref" ] && rebase_fallback "$tmp" "$ref" "$name" "$email"; then
+            say "  merged by rebasing the series from $SERIES_BASE onto $ref (no conflicts; settings bits and drawer sections checked)"
+        else
         say ""
         say "The patch series does not apply cleanly to $ref."
         [ -n "$bad" ] && say "  First patch that failed: $bad"
@@ -239,6 +294,7 @@ build() {
         say "  $SHARED were NOT changed. The failed attempt is kept for inspection."
         archive_move "$tmp" "failed"
         exit 2
+        fi
     fi
 
     # Name the release this folder was built on (README, CMake fallback, relay README).

@@ -1,4 +1,4 @@
-From 93233ec0b1e4a5482b609cf92bd9877e5734e7ff Mon Sep 17 00:00:00 2001
+From 2537f8912e5b4ca02d513d1f8201a938605797c8 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Wed, 28 Oct 2026 12:00:00 -0500
 Subject: [PATCH 40/54] Ethernet through the M5Stack W5500 PoE base, alongside
@@ -62,7 +62,7 @@ Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
  create mode 100644 main/net/eth_w5500.h
 
 diff --git a/README.md b/README.md
-index adb2fb6a..f153030e 100644
+index 91985de5..dd6dce00 100644
 --- a/README.md
 +++ b/README.md
 @@ -17,7 +17,8 @@ Here’s what the QMX+ PanadapterShared adds on top of upstream QMX-Panadapter,
@@ -133,7 +133,7 @@ index 84002023..50cedfbc 100644
          lwip
          esp_http_server
 diff --git a/main/main.c b/main/main.c
-index 3431d9f6..2f894477 100644
+index fce6c57f..61237ed9 100644
 --- a/main/main.c
 +++ b/main/main.c
 @@ -84,6 +84,7 @@ static const char *TAG = "main";
@@ -144,7 +144,7 @@ index 3431d9f6..2f894477 100644
  
  /* SETTLING MARKS (2026-10-04).
   *
-@@ -728,6 +729,10 @@ void app_main(void)
+@@ -722,6 +723,10 @@ void app_main(void)
      #if BENCH_WIFI_ENABLED != 0
      panadapter_wifi_start();
      MEM_LEDGER("wifi_start (hosted/SDIO)");
@@ -579,7 +579,7 @@ index fed5966e..58c50c2c 100644
      int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
      if (s < 0) return -1;
 diff --git a/main/net/spots.c b/main/net/spots.c
-index d0915081..de3ccee3 100644
+index b5f98430..1a320cc7 100644
 --- a/main/net/spots.c
 +++ b/main/net/spots.c
 @@ -41,6 +41,7 @@
@@ -590,7 +590,7 @@ index d0915081..de3ccee3 100644
  
  static const char *TAG = "spots";
  
-@@ -1130,7 +1131,7 @@ static void spots_task(void *arg)
+@@ -1171,7 +1172,7 @@ static void spots_task(void *arg)
          was_rbn_en     = s.rbn_en;
          was_cluster_en = s.cluster_en;
  
@@ -599,7 +599,7 @@ index d0915081..de3ccee3 100644
  
          // net_quiet: an OTA verify needs internal heap, and a POTA fetch is a
          // whole TLS session built and torn down. Skipping it costs one polling
-@@ -1372,7 +1373,7 @@ int sched_events_age_s(void)
+@@ -1413,7 +1414,7 @@ int sched_events_age_s(void)
  
  bool sched_events_request(bool force)
  {
@@ -630,7 +630,7 @@ index 0a6b51dd..0bee174e 100644
  
          /* ⛔ THE QUIET BACKGROUND DOWNLOAD IS GONE (2026-09-17). It was #239's
 diff --git a/main/net/webserver.c b/main/net/webserver.c
-index 118ce3ed..55e7e476 100644
+index 63372164..00c71cce 100644
 --- a/main/net/webserver.c
 +++ b/main/net/webserver.c
 @@ -112,6 +112,7 @@
@@ -691,7 +691,7 @@ index 8d4be507..1bfee73a 100644
      }
  }
 diff --git a/main/net/www/index.html b/main/net/www/index.html
-index 0675c67b..5c9196b9 100644
+index d5e31221..7d66248e 100644
 --- a/main/net/www/index.html
 +++ b/main/net/www/index.html
 @@ -9928,13 +9928,21 @@ async function tick() {
@@ -849,7 +849,7 @@ index a0c03912..8e277830 100644
              else if (sched_events_version() == 0) msg = "No schedule yet - press Refresh.";
              else                                msg = "Nothing scheduled in this filter.";
 diff --git a/main/util/diag_log.c b/main/util/diag_log.c
-index 7f2d5ec1..8f234eda 100644
+index a8cf42cf..4eb2a7ee 100644
 --- a/main/util/diag_log.c
 +++ b/main/util/diag_log.c
 @@ -26,6 +26,7 @@

@@ -579,10 +579,10 @@ and the control was not reachable from the WSPR page at all.
 
 ## Bluetooth mouse and keyboard
 
-A Bluetooth mouse is the one pointer that works **while the QMX is plugged in**.
-A USB mouse cannot: the radio occupies the Tab5's only USB host, and sharing it
-through a hub does not work on this hardware — both devices end up disabled. A
-Bluetooth mouse never touches that port, so the radio keeps its connection.
+A Bluetooth mouse works **while the QMX is plugged in** and needs no cable. A USB
+mouse and a USB keyboard can do the same through a **USB hub**, with the QMX on the
+same hub: see [USB Mouse, Keyboard and QMX on One Port](usb-hub.md) for what to buy
+and how to connect it.
 
 For anyone operating with cold or unsteady hands, that is the point: every menu,
 button and drawer control becomes a click instead of a precise tap on glass.
@@ -772,6 +772,8 @@ It does nothing at all until both your **callsign and grid** are set, and it is 
 
 > The first report goes out 5–5½ minutes after switching on, so nothing appears immediately. To check it is working, look for **QMX Panadapter** under "Software in use" at [pskreporter.info/cgi-bin/pskstats.pl](https://pskreporter.info/cgi-bin/pskstats.pl).
 
+**Band hopping (FT8/FT4)** *(v2.2.0)* — Shown on the FT8 and FT4 pages. **Choose bands...** opens the band picker: tick two or more bands and the Tab5 moves between them, with a stay time and a CQ period per stay. CQ and auto-answer go with it, so it transmits on every ticked band. See [Band hopping](ft8-tx.md#band-hopping-ft8-and-ft4-v220).
+
 **FT8 Filters** — Include/exclude stations, set auto-reply priority, enable robot mode, grey-listing (see [FT8 Receive](ft8-rx.md) for details).
 
 **Keyboard** — M5Stack Tab5 snap-on keyboard support (if connected). See
@@ -941,7 +943,13 @@ sooner.
 
 ### Taking the card out, and restarting the Tab5
 
-Two buttons in the settings drawer:
+**The quick way: tap the battery** in the bottom bar *(v2.2.0)*. A window opens with two
+large buttons, a red **Power off** and a blue **Restart**. One tap on either acts
+at once; the window itself is the confirmation. Tap outside the window or
+**Cancel** to close it with nothing done. Power off here is the same safe
+shutdown as the drawer button below: the radio is put back into receive first.
+
+In the settings drawer:
 
 - **Eject microSD** finishes whatever is being written, closes the card and
   tells you when it is safe to pull it out. The confirmation stays on screen
@@ -965,8 +973,8 @@ Two buttons in the settings drawer:
     Tab5 down. The same control is in the browser, under Misc.
 
     ⚠ The **power button** on the case cuts power in hardware. No firmware runs,
-    so none of the above happens. Use the screen button if the radio might be
-    transmitting.
+    so none of the above happens. Tap the battery and use **Power off** instead,
+    above all if the radio might be transmitting.
 
 The card is now also released automatically before a firmware update. Before
 v1.16.11 a reset caught the card mid-transaction, and because the Tab5 cannot

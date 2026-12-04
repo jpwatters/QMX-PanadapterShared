@@ -1,4 +1,4 @@
-From 0b87ebb6f645f378ca8dc4ce3c995c1438c3fb5d Mon Sep 17 00:00:00 2001
+From 4bcdd6f1f3c7dad9ba10c290c41f72a133fff51c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 18 Oct 2026 11:30:00 -0500
 Subject: [PATCH 29/54] Tab5: "TX locked: Another Device has the transmitter"
@@ -9581,7 +9581,7 @@ z{pG*?_g|zRCGeZ|Yr{&C*Kg<#e*AbfJ^zQ`Hyr)zT?G5=_3yJF{FT626eE5G!LHH!
 G^?v|zW!0<z
 
 diff --git a/README.md b/README.md
-index 44b4800c..bb3540cc 100644
+index b5d0de9e..ef7702d0 100644
 --- a/README.md
 +++ b/README.md
 @@ -39,7 +39,7 @@ Here’s what the QMX+ PanadapterShared adds on top of upstream QMX-Panadapter,
@@ -9766,7 +9766,7 @@ index 1ea06f03..90cdd46f 100644
  uint32_t radio_relay_iq_pairs_total(void);
  const char *radio_relay_last_error(void);
 diff --git a/main/net/webserver.c b/main/net/webserver.c
-index 7decb176..ff3b40b9 100644
+index 84bc5adb..de7444e1 100644
 --- a/main/net/webserver.c
 +++ b/main/net/webserver.c
 @@ -547,6 +547,11 @@ static void add_ft8_tx_status(cJSON *root)
@@ -9791,7 +9791,7 @@ index 7decb176..ff3b40b9 100644
       * the Tab5's: nobody is standing in front of the radio. Tune keys a
       * carrier on the DIAL in MD8 - no audio offset. */
 diff --git a/main/net/www/index.html b/main/net/www/index.html
-index ba6409fb..221f51cd 100644
+index 0244179c..45e59210 100644
 --- a/main/net/www/index.html
 +++ b/main/net/www/index.html
 @@ -904,6 +904,9 @@
@@ -9805,7 +9805,7 @@ index ba6409fb..221f51cd 100644
    /* ---- Bottom status row ---- */
    #bot {
 diff --git a/main/ui/ft8_screen_view.c b/main/ui/ft8_screen_view.c
-index f4c713a1..9bdd765f 100644
+index 34c313ea..e02db682 100644
 --- a/main/ui/ft8_screen_view.c
 +++ b/main/ui/ft8_screen_view.c
 @@ -41,6 +41,7 @@
@@ -9816,7 +9816,7 @@ index f4c713a1..9bdd765f 100644
  #include "ft8_test.h"   // ft8_op_mode_set() - FT8/FT4 sub-mode flag
  #include "ft8_greylist.h"
  #include "js8_page.h"
-@@ -2677,6 +2678,12 @@ static void t_clock_cb(lv_timer_t *t)
+@@ -2683,6 +2684,12 @@ static void t_clock_cb(lv_timer_t *t)
                       (double)trip_swr);
              lv_label_set_text(s_lbl_tx, b);
              lv_obj_set_style_text_color(s_lbl_tx, lv_palette_main(LV_PALETTE_RED), 0);

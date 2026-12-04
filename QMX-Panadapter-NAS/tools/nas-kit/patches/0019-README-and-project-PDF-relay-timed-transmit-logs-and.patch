@@ -1,4 +1,4 @@
-From 959eb866ae69561762ca1832112bfc9b81f6fe34 Mon Sep 17 00:00:00 2001
+From b7462a87d6e5049a2c6fbe1d61d3561bd66cba13 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Wed, 14 Oct 2026 19:28:28 -0500
 Subject: [PATCH 19/54] README and project PDF: relay-timed transmit, logs and
@@ -5969,7 +5969,7 @@ literal 0
 HcmV?d00001
 
 diff --git a/README.md b/README.md
-index af2471de..c387150a 100644
+index 4af63e4f..2840b809 100644
 --- a/README.md
 +++ b/README.md
 @@ -21,21 +21,24 @@ On the Tab5

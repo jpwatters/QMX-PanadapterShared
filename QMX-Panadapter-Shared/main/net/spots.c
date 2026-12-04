@@ -73,14 +73,14 @@ static const char *TAG = "spots";
 //                  and gone down the hill is worse than no spot at all.
 //   dedupe=true    latest spot per callsign; the store's own merge then keeps
 //                  one entry per call+frequency.
-//   max_age=3600   a summit activation runs far longer than a park one, and the
-//                  lane fades on age anyway (invisible at 30 minutes).
+//   max_age=600    SPOT_MAX_AGE_S (spots.h), the age every source and both
+//                  lanes use. Was 3600 until 2026-11-29.
 //   limit=60       the response-buffer budget above. Newest first, so a busy
 //                  weekend loses the oldest rather than the nearest.
 #define SOTA_QUERY \
     "sig=SOTA" \
     "&band=160m,80m,60m,40m,30m,20m,17m,15m,12m,11m,10m,6m" \
-    "&allow_qrt=false&dedupe=true&max_age=3600&limit=60"
+    "&allow_qrt=false&dedupe=true&max_age=600&limit=60"   /* = SPOT_MAX_AGE_S; was 3600 */
 
 // SOTA moves slower than POTA (a summit activation is a walk up and an hour on
 // the air), so once every two minutes is plenty - and it halves what we cost a
@@ -131,7 +131,7 @@ static const char *TAG = "spots";
 //                             minutes on its own.
 #define RBN_CLUSTER_PERIOD_S      60
 #define RBN_CLUSTER_BACKOFF_MAX_S 900
-#define RBN_CLUSTER_MAX_AGE_S     900
+#define RBN_CLUSTER_MAX_AGE_S     SPOT_MAX_AGE_S   /* was 900; one age for every source (spots.h) */
 // ⭐ 40, and CW/RTTY ONLY. The operator, 2026-11-19, looking at the lane with
 // the RBN finally working: *"but why would we need all those spots anyways -
 // there is too many....."* He is right, and the measurement says which half to
@@ -210,6 +210,7 @@ static const char *TAG = "spots";
 static spot_t           *s_store;              // PSRAM, SPOTS_MAX entries
 static spot_t           *s_scratch;            // PSRAM, parse target (see parse_pota)
 static int               s_count;
+static uint32_t          s_evicted;             // oldest spots dropped for newer ones (logged)
 static SemaphoreHandle_t s_lock;
 static int64_t           s_last_ok_us;
 static volatile bool     s_refresh_req;
@@ -225,10 +226,11 @@ static void unlock(void) { if (s_lock) xSemaphoreGive(s_lock); }
 
 uint32_t spots_version(void) { return s_version; }
 
-// How long a spot survives with no further mention. Matches the fade the UIs
-// already apply (invisible at 30 minutes), so nothing is dropped while still
-// being drawn.
-#define SPOT_STALE_S 1800
+// How long a spot survives with no further mention: SPOT_MAX_AGE_S (spots.h),
+// the same number both lanes fade on, so nothing is dropped while still being
+// drawn and nothing is drawn that the store has dropped. Was 1800 s until
+// 2026-11-29; the RBN notes below were written against that.
+#define SPOT_STALE_S SPOT_MAX_AGE_S
 
 // ⛔ EXCEPT RBN, which is a different kind of thing and 1800 s is wrong for it.
 //
@@ -311,7 +313,19 @@ void spots_publish(spot_source_t src, const spot_t *list, int n)
     // 2. Fold the fetch in: update a spot already known on the same frequency,
     //    otherwise append. Matching on call AND frequency so the same operator
     //    active on two bands stays two spots.
+    int too_old = 0, undated = 0;
+    int64_t age_lo = INT64_MAX, age_hi = INT64_MIN;
     for (int i = 0; i < n && list; i++) {
+        /* Not taken in at all once older than SPOT_STALE_S: the POTA feed has
+         * no age filter of its own, and a spot taken in only to be dropped at
+         * the next fetch would still be drawn - faded - in the meantime. */
+        if (list[i].heard_unix > 0 && (now - list[i].heard_unix) > SPOT_STALE_S) { too_old++; continue; }
+        if (list[i].heard_unix <= 0) undated++;
+        else {
+            int64_t a = now - list[i].heard_unix;
+            if (a < age_lo) age_lo = a;
+            if (a > age_hi) age_hi = a;
+        }
         int at = -1;
         for (int j = 0; j < s_count; j++) {
             if (s_store[j].source != src) continue;
@@ -323,11 +337,38 @@ void spots_publish(spot_source_t src, const spot_t *list, int n)
             s_store[at] = list[i];                 // same station, fresher details
         } else if (s_count < SPOTS_MAX) {
             s_store[s_count++] = list[i];
+        } else {
+            /* ⛔ A FULL STORE USED TO REFUSE THE NEW SPOT. Measured 2026-11-29 on
+             * 20 m: Tab5 and the operator's second unit both at store=200/200,
+             * each holding whatever 200 it met first since boot - the Tab5 kept
+             * POTA spots 23-30 min old and never took HC8M, DP1POL, CT1EXR,
+             * heard 2-7 min earlier. Two units on the same feeds showed
+             * different lanes. Operator: "new one should ALWAYS be allowed".
+             * So the OLDEST goes (any source); the store is always the newest
+             * SPOTS_MAX. An incoming spot older than everything held IS the
+             * oldest, and is the one left out. heard_unix <= 0 (unknown) counts
+             * as oldest. */
+            int old = 0;
+            for (int j = 1; j < s_count; j++)
+                if (s_store[j].heard_unix < s_store[old].heard_unix) old = j;
+            if (list[i].heard_unix >= s_store[old].heard_unix) {
+                s_store[old] = list[i];
+                s_evicted++;
+            }
         }
     }
 
     s_version++;
+    int stored = s_count;
     unlock();
+    /* One line per fetch: what came in, what the age rule refused, and the age
+     * range of what was kept, against the clock used. Added 2026-11-29 when the
+     * lane showed RBN spots 2,300 s old that the feed itself said were 80 s old
+     * - the ages could not be traced from outside the store. */
+    ESP_LOGI(TAG, "publish src=%d: %d in, %d older than %d s refused, %d undated, kept age %lld..%lld s, now=%lld, store=%d",
+             (int)src, n, too_old, SPOT_STALE_S, undated,
+             (long long)(age_lo == INT64_MAX ? -1 : age_lo), (long long)(age_hi == INT64_MIN ? -1 : age_hi),
+             (long long)now, stored);
 }
 
 int spots_get(spot_t *out, int max)
@@ -976,12 +1017,12 @@ static bool fetch_rbn_cluster(bool want_rbn, bool want_cluster)
     }
 
     if (all_ok) s_last_ok_us = esp_timer_get_time();
-    // store=N is here deliberately: SPOTS_MAX is 200 and spots_publish() DROPS
-    // silently once full, so this is the only way to see RBN squeezing POTA or
-    // SOTA out. Watch it on a busy band before raising any limit above.
-    ESP_LOGI(TAG, "RBN/cluster: %d RBN, %d cluster (%u bytes, band=%s, store=%d/%d)",
+    // store=N is here deliberately: SPOTS_MAX is 200, and once full every new
+    // spot evicts the oldest - evicted=N (since boot) is how to see how much
+    // a busy band pushes out. Watch it before raising any limit above.
+    ESP_LOGI(TAG, "RBN/cluster: %d RBN, %d cluster (%u bytes, band=%s, store=%d/%d, evicted=%lu)",
              nr, nc, bytes, (band && band[0]) ? band : "all",
-             store_count(), SPOTS_MAX);
+             store_count(), SPOTS_MAX, (unsigned long)s_evicted);
     return all_ok;
 }
 
@@ -1108,8 +1149,8 @@ static void spots_task(void *arg)
         int64_t now = esp_timer_get_time();
 
         // Clear a source's slice when it is switched off. Merely stopping the
-        // fetch leaves its spots in the store to age out over SPOT_STALE_S (30
-        // minutes), so unticking POTA kept showing POTA spots - which looks
+        // fetch leaves its spots in the store to age out over SPOT_STALE_S (then
+        // 30 minutes, now 10), so unticking POTA kept showing POTA spots - which looks
         // exactly like the checkbox not working.
         //
         // ON THE EDGE ONLY. spots_publish() bumps the store version, which is

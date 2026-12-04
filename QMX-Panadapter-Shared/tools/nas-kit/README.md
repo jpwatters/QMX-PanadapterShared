@@ -11,7 +11,19 @@ this README and the current `patches/`) into `tools/nas-kit` of the new
 `~/src/QMX-Panadapter-NAS/tools/nas-kit`. Run from there, the script first copies
 itself to a temporary folder, because a rebuild moves that folder to the archive.
 
-* `patches/` - the NAS series (54 patches). It applies to upstream **v2.1.2** as it
+**When `git am` cannot merge, the kit rebases.** `git am --3way` can only merge
+a patch whose "before" files are in the download, and a patch made on top of
+earlier ones names files (the README above all) that no longer exist once
+upstream has changed them ("sha1 information is lacking"). The kit then tries
+again the way a port is done by hand: it applies the series on `SERIES_BASE`,
+where every patch fits, and rebases it onto the new release - a real three-way
+merge for each patch. It accepts the result only if the rebase has no conflict
+and upstream's `check_dirty_bits` and `check_drawer_sections` find no settings
+bit or drawer section used twice (a clash git cannot see: both sides add a
+different line with the same number). Otherwise it stops as before and changes
+nothing. A rebased build still needs the usual checks before it is marked tested.
+
+* `patches/` - the NAS series (54 patches). It applies to upstream **v2.2.0** as it
   is (ported 2026-11-18; built, not yet flashed or tested on the Tab5).
   v1.23.1-NAS was flashed and marked tested on 2026-10-31. v1.20.5-NAS was
   built, flashed and marked tested on 2026-10-23 with the series before it,
@@ -25,6 +37,11 @@ itself to a temporary folder, because a rebuild moves that folder to the archive
     162 (TX subnet interlock); v2.0.0 raised DIRTY_WORDS to 6 itself and took 160 for RTTY
     (earlier: 159 in v1.26.1, 157-158 in v1.24.2, 152-156 in v1.24.1).
     check_dirty_bits is clean, 22 free - patch 0001;
+  * (v2.2.0) nothing stopped the series except git am, at 0049 (a README
+    patch made on top of 0048): the series rebased onto v2.2.0 without
+    conflicts, and the kit now does that by itself (above). Upstream's new CAT
+    link-up waits (VN;, CW offset, FR;, GPS source) and its CAT-silence log are
+    transport-independent, so they work over the NAS as well;
   * (v2.1.0) nothing stopped the series except git am: patches made on top of
     earlier ones carry README blobs that no longer exist once upstream's
     README changes, so the series was rebased onto v2.1.0 (it merged without
@@ -74,9 +91,9 @@ itself to a temporary folder, because a rebuild moves that folder to the archive
     (patch 0015); the "TX locked" refusal sits after upstream's band guard (T48)
     (patch 0029); CMakeLists.txt keeps both upstream's configure-on-commit block
     and the -NAS version block.
-  On v2.1.2 the host harnesses (`tools/run_harnesses.py`) give 70 passed, 4
+  On v2.2.0 the host harnesses (`tools/run_harnesses.py`) give 70 passed, 4
   failed (ft8_gap, ft8_piece and ft8_rcvd_hold do not build here, rtty_auto),
-  4 skipped - the same as pristine upstream v2.1.2 in the same environment;
+  4 skipped - the same as pristine upstream v2.2.0 in the same environment;
   check_tx_guard, check_unattended_tx, check_dirty_bits, check_web and
   check_webui are clean, and check_docs gives upstream's own two warnings.
   Later patches: **0021** the version fallback, **0022** the front-page README

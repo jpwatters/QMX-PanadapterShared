@@ -4,7 +4,7 @@
 
 A standalone real-time panadapter — spectrum analyser and waterfall — for the [QRP Labs QMX/QMX+](https://www.qrp-labs.com/qmxp.html) HF transceiver, running on the [M5Stack Tab5](https://docs.m5stack.com/en/core/tab5) (ESP32-P4 with a 5" 720×1280 touch display).
 
-**Version: v2.1.2-NAS** — upstream QMX-Panadapter **v2.1.2** plus the NAS patch series 0001-0054 (tools/nas-kit/patches). Builds report themselves as the upstream version plus `-NAS`.
+**Version: v2.2.0-NAS** — upstream QMX-Panadapter **v2.2.0** plus the NAS patch series 0001-0054 (tools/nas-kit/patches). Builds report themselves as the upstream version plus `-NAS`.
 
 $$\hspace{22em}\color{gray}\small\textsf{(The above version example from Steffen's Repository)}$$
 
@@ -27,6 +27,7 @@ Each new upstream release can stop the patches applying: new settings take the s
 | v2.0.2 (2026-11-18) | Upstream took bits 161 (RTTY contest) and 162 (TX subnet interlock); the README’s licence section, where the NAS appendix follows, changed; the web radio’s MP3 decoder was replaced | Relay setting bit 163; the appendix kept after upstream’s new licence text; nothing to carry for the MP3 decoder |
 | v2.1.0 (2026-11-22) | No conflicting change, but the patches added on the Mac since v2.0.2 could not be merged by the kit, which had no matching base to merge from | Series rebased onto v2.1.0; the "TX locked" refusals use upstream’s new red alert toast |
 | v2.1.2 (2026-11-26) | Bits 163-168 (FT8/FT4 band hopping and spectrum height); drawer section 57 (band hopping); the PSK reporter and FT8 key-down checks changed next to NAS lines | Relay setting bit 169; Radio source section 58, Power off 59, Power on 60; both checks keep upstream’s new code and accept Ethernet or Wi-Fi |
+| v2.2.0 (2026-12-03) | Nothing in the code: the kit could not merge a README patch made on top of another one | Series rebased onto v2.2.0 without conflicts; the kit now rebases by itself when that happens, and checks settings slots and drawer sections |
 
 <p align="center"><img src="QMX-Panadapter-NAS/docs/nas/qmx-nas-setup.png" alt="QRP Labs QMX+ connected by USB to a Synology DS416j NAS, with an optional PC817 opto board on the QMX+ power-on pins driven from the NAS by an FTDI TTL-232R-5V cable (its red wire goes to the ungrounded side of the VOL switch, its black wire to QMX ground); the NAS is wired to a Ubiquiti 8-port switch on the LAN; an M5Stack Tab5 joins either by Wi-Fi or by Ethernet through the optional W5500 PoE base on switch port 1" width="600"></p>
 
@@ -42,7 +43,7 @@ Here’s what the QMX+ PanadapterShared adds on top of upstream QMX-Panadapter, 
 9. Wired Ethernet through the M5Stack W5500 PoE base, alongside Wi-Fi
 10. An update kit that rebuilds all of this on each new upstream release
 
-The NAS patches were last ported on 2026-11-26, to upstream v2.1.2 (compile-checked; upstream’s own checks and host tests give the same results as plain v2.1.2; not yet flashed). The last build marked tested was v2.1.2-NAS (2026-11-18).
+The NAS patches were last ported on 2026-12-03, to upstream v2.2.0 (compile-checked; upstream’s own checks and host tests give the same results as plain v2.2.0; not yet flashed). The last build marked tested was v2.2.0-NAS (2026-11-18).
 
 **Sharing the radio over the network**
 * Relay on a Synology NAS (tools/nas-relay): runs natively on DSM and owns the QMX/QMX+ over USB. It serves the 48 kHz I/Q stream, CAT control and the radio’s menu port to the Tab5 on TCP 7355. It starts at boot and restarts itself if it stops. Tested on a Synology DS416j.
@@ -198,7 +199,7 @@ There’s also an older serial mode (`MODE=serial bash install-mac.sh`) that cre
 **Keeping up with upstream**
 * Update kit (tools/nas-kit, now in this folder): make-qmx-panadapter-nas.sh rebuilds QMX-Panadapter-NAS from each new upstream release plus the NAS patches; --mark-tested promotes a build to QMX-Panadapter-Shared; replaced folders go to an archive rather than being deleted. Each build copies the kit into the new folder, so the scripts are always there to build the next version. It downloads only the release it builds (about 40 MB) and retries a dropped connection.
 * GitHub publishing (tools/nas-kit/push-to-github.sh): pushes both folders to jpwatters/QMX-PanadapterShared.
-* Version names: builds report themselves as the upstream version plus -NAS, e.g. v2.1.2-NAS.
+* Version names: builds report themselves as the upstream version plus -NAS, e.g. v2.2.0-NAS.
 
 Initially the kit no longer treats any release as tested, so a first build won’t copy itself to Shared.
 
@@ -236,7 +237,7 @@ Other options:
 * `--ref v1.20.5`: builds a specific release instead of the newest.
 * `--force`: rebuilds even when there’s nothing new.
 
-Flash with nothing plugged into the Tab5’s USB-A port, then power it off and on. Test Find NAS, the spectrum and a few FT8 bursts. When v2.1.2-NAS works, run --mark-tested and the push again.
+Flash with nothing plugged into the Tab5’s USB-A port, then power it off and on. Test Find NAS, the spectrum and a few FT8 bursts. When v2.2.0-NAS works, run --mark-tested and the push again.
 If you’ve customised the drawer’s Basic/Advanced menus: check where Radio source ends up after the update. If it looks wrong, reset the drawer map to its defaults on the web page.
 ________________________________________________________________________________________________________________________________________________
 
@@ -282,13 +283,13 @@ The QMX exposes I/Q audio over USB UAC plus CAT control over USB CDC-ACM. The Ta
 
 *40 m CW, zoomed x2 around 7.019.470 MHz, with RBN/DXC spots labelled directly on the trace (v1.16.7). The spectrum trace tracks a per-bin noise floor so real signals pop sharp above a calm baseline. Top bar: band, mode, bandwidth, centre freq, S-meter, zoom. Bottom bar: battery, SD, firmware version, UTC clock, WiFi, callsign, IP. The same view streams live to any browser on the LAN — see [Web UI](#web-ui).*
 
-> **Release — v2.1.2.** v2.1.2 makes WSPR receive again after v2.1.1 ran it out of memory, and "Who has heard me" keeps the whole day of PSK Reporter reports. v2.1.1 brings a busy-dropped FT8 pounce back - it resumes if the station answers within 5 minutes, and calls again when they finish - plus Tap to Auto-work, a draggable spectrum/waterfall boundary, stereo binaural CW in the browser, and a Bluetooth mouse wheel that no longer breaks up the audio. v2.1.0 decodes about 20% more FT8 stations per cycle - a second decode pass works through the signals the first pass could not resolve, measured on the air over 1213 cycles. The spectrum no longer breaks up on a busy band, live spots work again, and a new chapter covers reaching the Tab5 from outside your home. v2.0.2 logs RTTY contacts on the Tab5 and in the browser, lets the log window move out of the way, and replaces the web radio's MP3 decoder for licence reasons. Every goal on the original roadmap is met. A complete, self-contained station for the QMX: spectrum and waterfall, the digital modes **FT8, FT4, JS8, RTTY and WSPR** and a CW page - each one a page of its own in the left drawer - with on-device decode and transmit, automatic QSOs, ADIF logging, and upload to **four logbooks — QRZ, eQSL, ARRL LoTW and your own Cloudlog or Wavelog** — with no PC in the loop. It runs offline for POTA/SOTA, streams to any browser on the LAN, and carries its own user manual inside the firmware. **v2.0.0 adds MODE: RTTY**: decoded and sent on the Tab5 and in the browser, with Auto speed, shift and polarity, CQ, Answer, Exch and 73 in one press, or typed live - see [RTTY](#rtty). **Receive audio no longer breaks up or drifts in pitch on a busy band.** **No page is a beta any more**: where a limit remains, the guide states it. v1.26.3 made the QSO log safe when it fills up, and v1.26.0 gave the browser noise reduction and an auto-notch - see [docs/mkdocs/releases.md](QMX-Panadapter-NAS/docs/mkdocs/releases.md) for every release.
+> **Release — v2.2.0.** v2.2.0 puts the QMX, a USB mouse and a USB keyboard on one port through any USB hub, so Bluetooth can stay off - see [USB Hub, Mouse & Keyboard](#usb-hub-mouse--keyboard). FT8 and FT4 can hop between bands on a schedule, Radio menus never press Enter on a menu they cannot see, and a tap on the battery gives Power off and Restart. v2.1.2 makes WSPR receive again after v2.1.1 ran it out of memory, and "Who has heard me" keeps the whole day of PSK Reporter reports. v2.1.1 brings a busy-dropped FT8 pounce back - it resumes if the station answers within 5 minutes, and calls again when they finish - plus Tap to Auto-work, a draggable spectrum/waterfall boundary, stereo binaural CW in the browser, and a Bluetooth mouse wheel that no longer breaks up the audio. v2.1.0 decodes about 20% more FT8 stations per cycle - a second decode pass works through the signals the first pass could not resolve, measured on the air over 1213 cycles. The spectrum no longer breaks up on a busy band, live spots work again, and a new chapter covers reaching the Tab5 from outside your home. v2.0.2 logs RTTY contacts on the Tab5 and in the browser, lets the log window move out of the way, and replaces the web radio's MP3 decoder for licence reasons. Every goal on the original roadmap is met. A complete, self-contained station for the QMX: spectrum and waterfall, the digital modes **FT8, FT4, JS8, RTTY and WSPR** and a CW page - each one a page of its own in the left drawer - with on-device decode and transmit, automatic QSOs, ADIF logging, and upload to **four logbooks — QRZ, eQSL, ARRL LoTW and your own Cloudlog or Wavelog** — with no PC in the loop. It runs offline for POTA/SOTA, streams to any browser on the LAN, and carries its own user manual inside the firmware. **v2.0.0 adds MODE: RTTY**: decoded and sent on the Tab5 and in the browser, with Auto speed, shift and polarity, CQ, Answer, Exch and 73 in one press, or typed live - see [RTTY](#rtty). **Receive audio no longer breaks up or drifts in pitch on a busy band.** **No page is a beta any more**: where a limit remains, the guide states it. v1.26.3 made the QSO log safe when it fills up, and v1.26.0 gave the browser noise reduction and an auto-notch - see [docs/mkdocs/releases.md](QMX-Panadapter-NAS/docs/mkdocs/releases.md) for every release.
 >
 > ⚠ **Switch your QMX on only after the Tab5 has settled** — once the spectrum is running and WiFi shows a network. Powering the radio while the Tab5 is still starting leaves it short of memory for the whole session, which can make the web interface unreachable. See [Quick Start](QMX-Panadapter-NAS/docs/mkdocs/quick-start.md).
 >
 > **What changed in earlier releases** is in **[docs/version-history.md](QMX-Panadapter-NAS/docs/version-history.md)** — every release from v0.1.0 onward, newest last. The section below describes what the firmware does **today**, not what any one release added.
 
-Prefer a single printable file? [Download the User Guide PDF](QMX-Panadapter-NAS/docs/QMX-Panadapter-UserGuide-v2.1.2.pdf).
+Prefer a single printable file? [Download the User Guide PDF](QMX-Panadapter-NAS/docs/QMX-Panadapter-UserGuide-v2.2.0.pdf).
 
 <!-- USERGUIDE:START -->
 
@@ -488,12 +489,13 @@ keys, with the on-screen keyboard stepping aside while one is connected. A keybo
 mouse can be connected at once, in either order. ⚠ Bluetooth keyboards are **US layout
 only** — a Bluetooth keyboard reports key *positions* rather than characters, so letters,
 digits, Enter and the arrows are right on any keyboard while punctuation on a non-US
-layout will not be. Plus USB mouse support. *(The mouse and the QMX cannot share the single USB host port — the
-ESP32-P4's USB stack lacks the Transaction Translator a hub would need — so the mouse is
-for setup, log review and reading the manual with the radio unplugged.)*
+layout will not be. Plus a USB mouse (wheel included) and USB keyboard, **with the QMX still connected
+through a USB hub** — powered or unpowered. *(Behind a hub each device must be full-speed;
+most wireless mouse and keyboard receivers are. A low-speed mouse, common among cheap wired ones, works only
+plugged straight into the Tab5 with the radio unplugged. How to connect it: [USB hub guide](https://tab5.lav.dk/guide/usb-hub/).)*
 
-**Bluetooth mouse** — A pointer that works *while the QMX stays plugged in*, which a USB
-mouse cannot do on this hardware. Pair once; it reconnects by itself. Move, click, and a
+**Bluetooth mouse** — A pointer that works *while the QMX stays plugged in*, with no hub
+and no cable. Pair once; it reconnects by itself. Move, click, and a
 wheel that scrolls whatever is under the pointer — **and over the spectrum or waterfall,
 that wheel tunes**: 10 Hz a click in CW and the digital modes, so a signal can be
 zero-beaten by ear, and 100 Hz in SSB *(Roy KI0ER, John Dusek)*. It stops at the band
@@ -755,6 +757,7 @@ restore as a text file; and a settings reset that does not need a reflash.
 - [Settings](#settings) — every drawer control, group by group
 - [WSPR](#wspr) — two-minute propagation beacon: where your signal actually goes
 - [Radio menus](#radio-menus) — the QMX's own menu system on the Tab5
+- [USB Hub, Mouse & Keyboard](#usb-hub-mouse--keyboard) — QMX, USB mouse and USB keyboard on one port
 - [Troubleshooting](#troubleshooting) — symptoms, causes and what to do
 - [Reference](#reference) — gestures, web API, hardware
 - [Build from source](#build-from-source)
@@ -1267,6 +1270,11 @@ message for that station from what they last sent, the same semantics as a
 double-click in WSJT-X. Hand the whole exchange to the auto-engine, or send it
 a message at a time. A completed QSO logs itself to ADIF.
 
+**Band hopping** *(v2.2.0)*: tick two or more bands under **Band hopping (FT8/FT4)**
+in the drawer, and the Tab5 moves between them on a UTC schedule - 1 to 30 minutes
+on each band. CQ, auto-answer and auto-work go with it, so it transmits on every
+ticked band: tick only bands your antenna takes. A QSO finishes before a hop.
+
 Full chapter: [tab5.lav.dk/guide/ft8-tx](https://tab5.lav.dk/guide/ft8-tx/)
 
 ---
@@ -1397,6 +1405,23 @@ menus.
 
 📖 The full chapter:
 [tab5.lav.dk/guide/radio-menus](https://tab5.lav.dk/guide/radio-menus/)
+
+---
+
+## USB Hub, Mouse & Keyboard
+
+*(v2.2.0)* With a USB hub on the Tab5's **USB-A** port, the QMX, a USB mouse and a
+USB keyboard all work at the same time. A USB receiver never sleeps, needs no
+pairing, and lets Bluetooth stay off. Any hub works, powered or not. Use
+**wireless** mice and keyboards with a USB receiver: behind a hub, a low-speed
+device (many cheap wired mice) is not detected.
+
+Connect in this order: QMX off, hub into USB-A, receivers and the QMX cable into
+the hub, QMX on. After the hub is unplugged and plugged in again, switch the QMX
+off and on, exactly as after a Tab5 restart.
+
+📖 The full chapter:
+[tab5.lav.dk/guide/usb-hub](https://tab5.lav.dk/guide/usb-hub/)
 
 ---
 

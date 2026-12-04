@@ -5,6 +5,7 @@
 #include "ui.h"                 // CW_CENTER_* - the grid the radio accepts (#359)
 #include "cw_decode.h"         // row count, applied on set (wrap modulus, not a draw count)
 #include "sd_archive.h"
+#include "ft8_msg_guard.h"   // ft8_msg_replace_token - presets follow the identity
 
 #include <string.h>
 #include <ctype.h>
@@ -148,7 +149,9 @@ static const char *TAG = "settings";
 #define KEY_CW_ROWS         "cw_dec_rows" /* rows of decoded CW drawn, 2 or 4 */
 #define KEY_RIT_PILL_SHOW  "rit_pill"
 #define KEY_STILL_VIEW     "still_vw"
-#define KEY_STILL_NOTICE   "still_note"
+/* "still_note" (KEY_STILL_NOTICE) retired 2026-11-28 with the one-time still
+ * display window. Units keep the stale u8 in NVS; nothing reads it. Never reuse
+ * the key name. */
 #define KEY_SPUR_SUP       "spur_sup"
 #define KEY_FT8_EARLY_DEC  "ft8_earlydec"
 #define KEY_GREYLIST_EN    "greylist_en"
@@ -470,7 +473,7 @@ static inline bool dirty_test_any(const dirty_t *d, const uint8_t *bits, size_t 
 #define DIRTY_DRAWER_EXPERT 104   /* Basic/Expert drawer choice, remembered */
 #define DIRTY_WSPR_PA       107   /* #290 WSPR PA-voltage guard + the value to restore */
 #define DIRTY_STILL_VIEW    108   /* #298 spectrum holds still, VFO moves */
-#define DIRTY_STILL_NOTICE  109   /* the one-time notice has been shown */
+/* 109 was DIRTY_STILL_NOTICE, retired 2026-11-28 - free for reuse. */
 #define DIRTY_WIFI_STATIC   110   /* static IP/mask/gw/DNS - one set, one bit */
 #define DIRTY_CW_DECODE     111   /* decoded-CW line on the panadapter */
 #define DIRTY_TUNE_SNAP     115   /* tap-to-tune grid (#347) */
@@ -908,7 +911,6 @@ static void flush_task(void *arg)
         if (dirty_test(&dirty_local, DIRTY_CW_ROWS))   nvs_set_u8(s_nvs, KEY_CW_ROWS,   snap->cw_decode_rows);
         if (dirty_test(&dirty_local, DIRTY_RIT_PILL_SHOW)) nvs_set_u8(s_nvs, KEY_RIT_PILL_SHOW, snap->rit_pill_show ? 1 : 0);
         if (dirty_test(&dirty_local, DIRTY_STILL_VIEW))   nvs_set_u8(s_nvs, KEY_STILL_VIEW,   snap->still_view ? 1 : 0);
-        if (dirty_test(&dirty_local, DIRTY_STILL_NOTICE)) nvs_set_u8(s_nvs, KEY_STILL_NOTICE, snap->still_notice_done ? 1 : 0);
         if (dirty_test(&dirty_local, DIRTY_SPUR_SUP))      nvs_set_u8(s_nvs, KEY_SPUR_SUP, snap->spur_mode);
         if (dirty_test(&dirty_local, DIRTY_FT8_EARLY_DEC)) nvs_set_u8(s_nvs, KEY_FT8_EARLY_DEC, snap->ft8_early_decode ? 1 : 0);
         if (dirty_test(&dirty_local, DIRTY_GREYLIST_EN))   nvs_set_u8(s_nvs, KEY_GREYLIST_EN,   snap->greylist_en ? 1 : 0);
@@ -1161,9 +1163,7 @@ static void load_from_nvs(qmx_settings_t *out)
        so the next reader does not take the absence for an oversight. */
     out->cw_decode_rows = DEF_CW_ROWS;
     /* #298: the still display is the DEFAULT. Anyone who prefers the old
-     * dial-centred view turns it off in the drawer, and is told once that they
-     * can - see the notice in ui.c. still_notice_done stays false so an
-     * upgrading unit shows that notice exactly once. */
+     * dial-centred view turns it off in the drawer or web Settings. */
     out->still_view = true;      // opt-OUT, same reason as the line above
     // Spur suppression is opt-IN for now: it nudges the dial 25 Hz to learn a
     // frequency, which is a visible side effect, and it is out with the beta
@@ -1617,7 +1617,6 @@ static void load_from_nvs(qmx_settings_t *out)
         out->cw_decode_rows = u8v;
     if (nvs_get_u8(s_nvs, KEY_RIT_PILL_SHOW, &u8v) == ESP_OK) out->rit_pill_show = (u8v != 0);
     if (nvs_get_u8(s_nvs, KEY_STILL_VIEW,   &u8v) == ESP_OK) out->still_view = (u8v != 0);
-    if (nvs_get_u8(s_nvs, KEY_STILL_NOTICE, &u8v) == ESP_OK) out->still_notice_done = (u8v != 0);
     if (nvs_get_u8(s_nvs, KEY_SPUR_SUP, &u8v) == ESP_OK) out->spur_mode = (u8v <= 2) ? u8v : 0;
     if (nvs_get_u8(s_nvs, KEY_FT8_EARLY_DEC, &u8v) == ESP_OK) out->ft8_early_decode = (u8v != 0);
     if (nvs_get_u8(s_nvs, KEY_GREYLIST_EN, &u8v) == ESP_OK) out->greylist_en = (u8v != 0);
@@ -2132,32 +2131,74 @@ void settings_set_date_src(uint8_t src)
     mark_dirty(DIRTY_DATE_SRC);
 }
 
+/* The FT8 CQ presets store literal text, so an identity change must carry
+ * into them or every preset keeps sending the old call/grid (2026-11-27:
+ * bench1 set to OZ1LAV/P still called "CQ OZ1LAV JO65"). Caller holds
+ * s_mutex; returns a bit per preset that changed. */
+/* Bumped whenever the text the CQ button shows may have changed: a preset,
+ * the selection, or the identity an empty slot / a rewritten preset carries.
+ * ft8_screen_view.c polls it on taskLVGL - a setter may run on the HTTP task
+ * and must not touch an LVGL object (2026-11-27: after a web callsign change
+ * the button still read "CQ OZ1LAV/P"). */
+static volatile uint32_t s_cq_label_gen;
+uint32_t settings_get_cq_label_gen(void) { return s_cq_label_gen; }
+
+static unsigned presets_follow_identity(const char *from, const char *to)
+{
+    unsigned changed = 0;
+    for (int i = 0; i < 3; i++)
+        if (ft8_msg_replace_token(s_pending.cq_msg[i], sizeof s_pending.cq_msg[i], from, to))
+            changed |= 1u << i;
+    return changed;
+}
+
+static void mark_presets_dirty(unsigned changed)
+{
+    for (int i = 0; i < 3; i++)
+        if (changed & (1u << i)) mark_dirty(DIRTY_CQ_MSG0 + i);
+}
+
 void settings_set_my_callsign(const char *call)
 {
     if (!s_ready) return;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
+    char old[sizeof s_pending.my_callsign];
+    memcpy(old, s_pending.my_callsign, sizeof old);
     if (call) {
         strncpy(s_pending.my_callsign, call, sizeof(s_pending.my_callsign) - 1);
         s_pending.my_callsign[sizeof(s_pending.my_callsign) - 1] = '\0';
     } else {
         s_pending.my_callsign[0] = '\0';
     }
+    const unsigned changed = presets_follow_identity(old, s_pending.my_callsign);
+    if (strcmp(old, s_pending.my_callsign) != 0) s_cq_label_gen++;
     xSemaphoreGive(s_mutex);
     mark_dirty(DIRTY_MY_CALL);
+    mark_presets_dirty(changed);
 }
 
 void settings_set_my_grid(const char *grid)
 {
     if (!s_ready) return;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
+    /* Presets carry the 4-character square (ft8_cq_modal.c cuts it to four),
+     * so old and new are compared at that length. The GPS writes this setter
+     * too, so a portable station's CQ follows its square. */
+    char old4[5], new4[5];
+    snprintf(old4, sizeof old4, "%.4s", s_pending.my_grid);
     if (grid) {
         strncpy(s_pending.my_grid, grid, sizeof(s_pending.my_grid) - 1);
         s_pending.my_grid[sizeof(s_pending.my_grid) - 1] = '\0';
     } else {
         s_pending.my_grid[0] = '\0';
     }
+    snprintf(new4, sizeof new4, "%.4s", s_pending.my_grid);
+    const unsigned changed = (strlen(old4) == 4 && strlen(new4) == 4)
+                           ? presets_follow_identity(old4, new4) : 0;
+    if (strcmp(old4, new4) != 0) s_cq_label_gen++;
     xSemaphoreGive(s_mutex);
     mark_dirty(DIRTY_MY_GRID);
+    mark_presets_dirty(changed);
 }
 
 /* Upper-cased and clamped to two letters on the way in, so the comparison in
@@ -2180,6 +2221,7 @@ void settings_set_cq_msg(uint8_t idx, const char *text)
 {
     if (!s_ready || idx > 2) return;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
+    s_cq_label_gen++;
     if (text) {
         strncpy(s_pending.cq_msg[idx], text, sizeof(s_pending.cq_msg[idx]) - 1);
         s_pending.cq_msg[idx][sizeof(s_pending.cq_msg[idx]) - 1] = '\0';
@@ -2196,6 +2238,7 @@ void settings_set_cq_sel(uint8_t idx)
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     if (s_pending.cq_sel == idx) { xSemaphoreGive(s_mutex); return; }
     s_pending.cq_sel = idx;
+    s_cq_label_gen++;
     xSemaphoreGive(s_mutex);
     mark_dirty(DIRTY_CQ_SEL);
 }
@@ -2551,7 +2594,7 @@ bool settings_get_ft8_tap_auto_work(void)
  * bench1 2026-11-25, 7005d57a). */
 uint16_t settings_get_ft8_hop_mask(void)
 {
-    if (!FT8_HOP_ENABLED) return 0;   /* switched off for v2.1.2 - settings.h */
+    if (!FT8_HOP_ENABLED) return 0;   /* kill switch - settings.h */
     if (!s_ready) return 0;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     uint16_t v = s_pending.ft8_hop_mask;
@@ -4058,16 +4101,6 @@ void settings_set_still_view(bool v)
     s_pending.still_view = v;
     xSemaphoreGive(s_mutex);
     mark_dirty(DIRTY_STILL_VIEW);
-}
-
-void settings_set_still_notice_done(bool v)
-{
-    if (!s_ready) return;
-    xSemaphoreTake(s_mutex, portMAX_DELAY);
-    if (s_pending.still_notice_done == v) { xSemaphoreGive(s_mutex); return; }
-    s_pending.still_notice_done = v;
-    xSemaphoreGive(s_mutex);
-    mark_dirty(DIRTY_STILL_NOTICE);
 }
 
 // Opt-IN. See spur_map.h: enabling it lets the firmware nudge the dial 25 Hz

@@ -31,9 +31,9 @@ If still flat after 10 seconds, proceed to [Collecting Diagnostics](#collecting-
 Before v1.3.6, a QMX that vanished mid-session — powered off and on, or present across a Tab5 restart — could stay invisible no matter how many times you restarted the radio, and only a Tab5 reboot recovered. That was two separate bugs, and v1.3.6 handles both:
 
 1. **Fixed on the Tab5:** powering the QMX off while it streamed could jam the Tab5's USB port with the dead connection. The Tab5 now cleans up properly and additionally "replugs" the port by itself if a device sits unrecognized — turning the QMX off and back on reconnects within a few seconds, hands off.
-2. **Lives in the QMX's own firmware** (reported to QRP Labs; present in v1.03.002 and v1.04.004 alike): after some Tab5 restarts, the QMX answers USB enumeration incorrectly until *it* is restarted. The Tab5 can't fix this one, but it now detects it and shows **"QMX USB is stuck - power-cycle the QMX to reconnect"** on screen. Do exactly that — radio off for a few seconds, back on — and it connects normally.
+2. **Lives in the QMX's own firmware** (reported to QRP Labs; present in v1.03.002 and v1.04.004 alike): after some Tab5 restarts, the QMX answers USB enumeration incorrectly until *it* is restarted. The Tab5 can't fix this one. Switch the QMX off for a few seconds and on again, and it connects normally. This is why every Tab5 restart, firmware update or USB hub replug is followed by a QMX power cycle.
 
-If you ever see **"USB stuck - power-cycle the QMX (reboot Tab5 if that fails)"** instead, the port ended up in a rarer state: try the QMX power cycle first; a Tab5 reboot is the fallback.
+If the QMX still does not connect after a power cycle, restart the Tab5, then power-cycle the QMX once more. *(The on-screen "USB stuck" messages that earlier versions showed were removed in v1.8.0.)*
 
 ### Spectrum signal is shifted/mirrored, or slides across the whole window as you tune
 
@@ -47,7 +47,8 @@ If you ever see **"USB stuck - power-cycle the QMX (reboot Tab5 if that fails)"*
 2. If it still happens, a **red banner appears across the top of the screen** telling you immediately. When you see it:
    - Power-cycle the QMX (forces a fresh handshake on reconnect), **or**
    - Check the QMX's own **System Config -> IQ Mode** setting is enabled
-3. On firmware older than v0.19.3, this failure was silent — only visible in the diagnostic log as `QMX IQ mode NOT confirmed`. Updating is the simplest fix.
+3. If the banner instead says **The QMX is still in its menus - IQ mode not checked** *(v2.2.0)*, the radio was left inside its own menus after a Radio menus session, and a radio in its menus does not answer the IQ check. Open **Radio menus** and tap **Close** again, or power-cycle the QMX.
+4. On firmware older than v0.19.3, this failure was silent — only visible in the diagnostic log as `QMX IQ mode NOT confirmed`. Updating is the simplest fix.
 
 ### The radio jumps to 160 m whenever the Tab5 connects (fixed in v1.16.10)
 

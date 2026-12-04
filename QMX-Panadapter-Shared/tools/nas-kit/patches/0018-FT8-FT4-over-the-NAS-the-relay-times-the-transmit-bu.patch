@@ -1,4 +1,4 @@
-From 6a142ac7c34a1a11367713b53b4e165fa01862cb Mon Sep 17 00:00:00 2001
+From 4e99f913bd92c83f8114e89924e7493ccded73bb Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Wed, 14 Oct 2026 19:11:26 -0500
 Subject: [PATCH 18/54] FT8/FT4 over the NAS: the relay times the transmit

@@ -1,4 +1,4 @@
-From 1c0670510efd441e6489f59ab6765e0cb0118fd2 Mon Sep 17 00:00:00 2001
+From af841bd899764389aaab7d27a8c741f809b61579 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 25 Oct 2026 14:00:00 -0500
 Subject: [PATCH 36/54] README: heading before the upstream documentation
@@ -11,7 +11,7 @@ Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
  1 file changed, 4 insertions(+)
 
 diff --git a/README.md b/README.md
-index 1f4f8400..feb214fb 100644
+index 015c6583..11b7a4a0 100644
 --- a/README.md
 +++ b/README.md
 @@ -108,6 +108,10 @@ Mac: qmx_serial_bridge.py --tci  ──  ws://127.0.0.1:40001 (TCI)  ◀──

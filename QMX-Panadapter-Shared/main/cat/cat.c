@@ -107,12 +107,93 @@ static volatile bool s_cat_ready = false;
  * port 2, not the CAT port) and cat_usb_shutdown()'s last "TA0;RX;" (it holds
  * its own copy taken before it clears s_cdc_dev, and that ordering IS the
  * discipline - reading the global there would undo it). */
+/* ⭐ WHAT WAS SAID LAST, for the CAT RX watchdog to print when the radio goes
+ * silent. Randy N4OPI, 2026-11-29 14:01: the QMX stopped answering on BOTH
+ * serial ports while its audio ran and it stayed on USB, and the log could not
+ * say what we had sent just before - poll commands are not logged. If one
+ * command precedes the silence every time, this is what shows it.
+ *
+ * Every CAT write records itself here: cat_tx() and the few sites that call
+ * cdc_acm_host_data_tx_blocking() directly (CW KY, the shutdown RX). The
+ * received side keeps the last bytes and when they came. Fixed-size, under a
+ * spinlock, no allocation. */
+#define TX_HIST_N    20
+#define TX_HIST_LEN  24
+static struct { int64_t us; char s[TX_HIST_LEN]; } s_tx_hist[TX_HIST_N];
+static int          s_tx_hist_next = 0;
+static uint32_t     s_tx_hist_total = 0;
+static char         s_rx_tail[96];
+static size_t       s_rx_tail_len = 0;
+static portMUX_TYPE s_hist_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool         s_silent_handed_off = false;   /* RX watchdog: host asked to reopen once */
+
+static void tx_hist_note(const void *data, size_t len)
+{
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_hist_mux);
+    int i = s_tx_hist_next;
+    size_t n = len < TX_HIST_LEN - 1 ? len : TX_HIST_LEN - 1;
+    for (size_t k = 0; k < n; k++) {
+        char c = ((const char *)data)[k];
+        s_tx_hist[i].s[k] = (c >= 32 && c < 127) ? c : '.';
+    }
+    s_tx_hist[i].s[n] = '\0';
+    s_tx_hist[i].us = now;
+    s_tx_hist_next = (i + 1) % TX_HIST_N;
+    s_tx_hist_total++;
+    portEXIT_CRITICAL(&s_hist_mux);
+}
+
+static void rx_tail_note(const uint8_t *data, size_t len)
+{
+    portENTER_CRITICAL(&s_hist_mux);
+    for (size_t k = 0; k < len; k++) {
+        if (s_rx_tail_len == sizeof(s_rx_tail) - 1) {
+            memmove(s_rx_tail, s_rx_tail + 1, sizeof(s_rx_tail) - 2);
+            s_rx_tail_len--;
+        }
+        char c = (char)data[k];
+        s_rx_tail[s_rx_tail_len++] = (c >= 32 && c < 127) ? c : '.';
+    }
+    s_rx_tail[s_rx_tail_len] = '\0';
+    portEXIT_CRITICAL(&s_hist_mux);
+}
+
+/* Printed once per silence event: oldest first, each with how long before
+ * now it was written. Copied out under the lock, logged outside it. */
+static void cat_dump_history(int64_t now_us, int64_t last_rx_us)
+{
+    struct { int64_t us; char s[TX_HIST_LEN]; } h[TX_HIST_N];
+    char rx[sizeof(s_rx_tail)];
+    int first; uint32_t total;
+    portENTER_CRITICAL(&s_hist_mux);
+    memcpy(h, s_tx_hist, sizeof(h));
+    memcpy(rx, s_rx_tail, sizeof(rx));
+    first = s_tx_hist_next; total = s_tx_hist_total;
+    portEXIT_CRITICAL(&s_hist_mux);
+    ESP_LOGW(TAG, "silence history: last bytes in %lld ms ago: \"%s\"",
+             (long long)((now_us - last_rx_us) / 1000), rx);
+    int n = total < TX_HIST_N ? (int)total : TX_HIST_N;
+    int start = total < TX_HIST_N ? 0 : first;
+    for (int k = 0; k < n; k++) {
+        int i = (start + k) % TX_HIST_N;
+        ESP_LOGW(TAG, "silence history: sent %6lld ms ago: %s",
+                 (long long)((now_us - h[i].us) / 1000), h[i].s);
+    }
+}
+
+/* Called by the RX watchdog after it prints the history. The Tab5 has nothing
+ * to do here. Another host build may override it to close and reopen its own
+ * serial port. */
+__attribute__((weak)) bool cat_link_silent_hook(void) { return false; }
+
 static esp_err_t cat_tx(const void *data, size_t len, uint32_t timeout_ms)
 {
     // Network radio source: the CAT link is the QMXR/1 session to the relay.
     if (s_net_link) return radio_relay_send_cat((const uint8_t *)data, len, timeout_ms);
     cdc_acm_dev_hdl_t dev = s_cdc_dev;
     if (!dev) return ESP_ERR_INVALID_STATE;
+    tx_hist_note(data, len);
     return cdc_acm_host_data_tx_blocking(dev, (const uint8_t *)data, len, timeout_ms);
 }
 
@@ -174,6 +255,12 @@ static volatile int s_split_readback = -1;
 static char   s_q9_resp[16] = {0};  // last Q9 (IQ mode) response, e.g. "Q91;"
 static size_t s_q9_resp_len = 0;
 static volatile bool s_iq_mode_confirmed = false;  // true once Q9; readback confirms IQ mode ON
+static volatile uint32_t s_vn_answers = 0;         // VN; replies seen - link-up waits on it
+// A failed handshake is re-checked before the banner goes up - see iq_recheck().
+#define IQ_RECHECK_DELAY_US  20000000LL   // > the 12 s late answers measured (Randy, 11-29)
+#define IQ_RECHECK_MAX       3
+static volatile int64_t s_iq_recheck_at_us = 0;   // 0 = none scheduled
+static int s_iq_rechecks_done = 0;
 static char   s_q3_resp[16] = {0};  // last Q3 (VOX enable) response, e.g. "Q30;"
 static size_t s_q3_resp_len = 0;
 static volatile bool s_vox_disabled = false;  // true once Q3; readback confirms VOX OFF
@@ -1256,6 +1343,7 @@ static bool handle_rx(const uint8_t *data, size_t data_len, void *user_arg)
 {
     if (!data_len) return true;
     s_last_rx_us = esp_timer_get_time();
+    rx_tail_note(data, data_len);
     size_t sent = s_rx_sb ? xStreamBufferSend(s_rx_sb, data, data_len, 0) : 0;
     if (sent < data_len) s_rx_sb_dropped += (uint32_t)(data_len - sent);
     return true;
@@ -1304,7 +1392,7 @@ static void diag_log_rx(const char *msg, size_t len)
     // Dedup routine poll responses (fixed short strings: FA…=14, MD…=4, FW…=7).
     // A response longer than its cache slot is treated as non-routine (e.g. a
     // garble) and always logged.
-    static char last_fa[16], last_md[8], last_fw[12], last_tb[52];
+    static char last_fa[16], last_md[8], last_fw[12], last_tb[52], last_kd[12], last_sw[12];
     char  *slot    = NULL;
     size_t slot_sz = 0;
     // TB is polled several times a second in CW and is EMPTY most of the time.
@@ -1328,6 +1416,12 @@ static void diag_log_rx(const char *msg, size_t len)
     // the steady state and would swamp the ring. Responses WITH decoded text
     // differ each time and are high-value, so the dedup passes them through.
     else if (len >= 2 && msg[0] == 'T' && msg[1] == 'B') { slot = last_tb; slot_sz = sizeof(last_tb); }
+    /* KD;SW; is the T129 poll, every ~0.6 s in CW: "KD0;" and a bare "SW;" in
+     * receive, ~3.3 lines/s that are not events (measured 2026-11-29: they were
+     * most of the lines in a CW session's diag log). Logged on change only,
+     * like FA. */
+    else if (len >= 2 && msg[0] == 'K' && msg[1] == 'D') { slot = last_kd; slot_sz = sizeof(last_kd); }
+    else if (len >= 2 && msg[0] == 'S' && msg[1] == 'W') { slot = last_sw; slot_sz = sizeof(last_sw); }
     if (slot && len < slot_sz) {
         if (strcmp(msg, slot) == 0) return;   // unchanged poll response — skip
         memcpy(slot, msg, len + 1);           // cache new value (len+1 <= slot_sz)
@@ -1692,6 +1786,7 @@ static void process_cat_message(const char *msg, size_t len)
         if (vlen >= sizeof(s_qmx_fw)) vlen = sizeof(s_qmx_fw) - 1;
         memcpy(s_qmx_fw, msg + 2, vlen);
         s_qmx_fw[vlen] = '\0';
+        s_vn_answers++;
         ESP_LOGI(TAG, "QMX firmware: %s", s_qmx_fw);
         // Re-evaluate 1_04+-gated drawer sections (AM mode, Tune button) now
         // that the version is known - the drawer may already have been built
@@ -2712,14 +2807,84 @@ static bool iq_mode_handshake(int max_attempts)
             vTaskDelay(pdMS_TO_TICKS(300));
         }
     }
-    if (!s_iq_mode_confirmed) {
-        ESP_LOGE(TAG, "QMX IQ mode NOT confirmed after %d attempts — "
-                 "panadapter will show mirrored/aliased spectrum; "
-                 "check QMX System Config IQ Mode setting or power-cycle the QMX",
-                 max_attempts);
+    if (s_iq_mode_confirmed) {
+        bool was_waiting = s_iq_rechecks_done > 0 || s_iq_recheck_at_us != 0;
+        s_iq_recheck_at_us = 0;
+        s_iq_rechecks_done = 0;
+        ui_set_iq_mode_warning(false);
+        if (was_waiting) ui_toast_ms("The radio confirmed I/Q mode - ready", 3000);
+        return true;
     }
-    ui_set_iq_mode_warning(!s_iq_mode_confirmed);
-    return s_iq_mode_confirmed;
+    /* ⛔ NO ANSWER IS NOT "OFF". Randy N4OPI, 2026-11-29 (diag 1632):
+     * after a QMX menus session the radio answered CAT 10-12 s late. Both Q9;
+     * reads above timed out at 400 ms, the banner went up, and the two Q91;
+     * replies - I/Q ON - arrived 12 s later with nothing listening. Only a
+     * power cycle cleared the banner. A late Q91; alone cannot clear it: the
+     * QMX echoes the "Q9 1;" write as "Q91;" too (see the delay above), so a
+     * late reply may be the echo. iq_recheck() asks again with a query-only
+     * Q9; once the late traffic has drained, and the banner goes up only when
+     * that fails IQ_RECHECK_MAX times. Meanwhile a toast says what is going on. */
+    if (s_iq_rechecks_done < IQ_RECHECK_MAX) {
+        s_iq_recheck_at_us = esp_timer_get_time() + IQ_RECHECK_DELAY_US;
+        ESP_LOGW(TAG, "QMX IQ mode not confirmed after %d attempts - asking again in %lld s "
+                 "(re-check %d/%d)", max_attempts, IQ_RECHECK_DELAY_US / 1000000,
+                 s_iq_rechecks_done + 1, IQ_RECHECK_MAX);
+        ui_toast_ms("Waiting for the radio to confirm I/Q mode - it is answering slowly",
+                    (uint32_t)(IQ_RECHECK_DELAY_US / 1000) + 3000);
+        return false;
+    }
+    s_iq_recheck_at_us = 0;
+    s_iq_rechecks_done = 0;
+    ESP_LOGE(TAG, "QMX IQ mode NOT confirmed after %d attempts and %d re-checks — "
+             "panadapter will show mirrored/aliased spectrum; "
+             "check QMX System Config IQ Mode setting or power-cycle the QMX",
+             max_attempts, IQ_RECHECK_MAX);
+    ui_set_iq_mode_warning(true);
+    return false;
+}
+
+/* Query-only re-check after a failed handshake. Poll task only (owns the pipe).
+ * Sends Q9; with NO write in front of it, so the answer cannot be the echo of
+ * a write made here; the 20 s delay lets the late answers to the handshake's
+ * own writes drain first. Q91; -> confirmed. Q90; -> the radio really is out of
+ * I/Q mode: run the full handshake again. No answer -> schedule the next. */
+static void iq_recheck(void)
+{
+    s_iq_recheck_at_us = 0;
+    s_iq_rechecks_done++;
+    s_q9_resp_len = 0;
+    esp_err_t qerr = cat_tx("Q9;", 3, 200);
+    for (int wi = 0; qerr == ESP_OK && wi < 100 && s_q9_resp_len == 0; wi++) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (s_q9_resp_len >= 3 && s_q9_resp[2] == '1') {
+        ESP_LOGI(TAG, "QMX IQ mode confirmed ON (%s) on re-check %d/%d",
+                 s_q9_resp, s_iq_rechecks_done, IQ_RECHECK_MAX);
+        s_iq_mode_confirmed = true;
+        s_iq_rechecks_done = 0;
+        ui_set_iq_mode_warning(false);
+        ui_toast_ms("The radio confirmed I/Q mode - ready", 3000);
+        return;
+    }
+    if (s_q9_resp_len >= 3) {
+        ESP_LOGW(TAG, "QMX IQ mode re-check %d/%d: radio says %s - enabling again",
+                 s_iq_rechecks_done, IQ_RECHECK_MAX, s_q9_resp);
+        iq_mode_handshake(2);       /* schedules the next re-check itself if it fails */
+        return;
+    }
+    ESP_LOGW(TAG, "QMX IQ mode re-check %d/%d: no answer in 2 s",
+             s_iq_rechecks_done, IQ_RECHECK_MAX);
+    if (s_iq_rechecks_done < IQ_RECHECK_MAX) {
+        s_iq_recheck_at_us = esp_timer_get_time() + IQ_RECHECK_DELAY_US;
+        ui_toast_ms("Waiting for the radio to confirm I/Q mode - it is answering slowly",
+                    (uint32_t)(IQ_RECHECK_DELAY_US / 1000) + 3000);
+        return;
+    }
+    s_iq_rechecks_done = 0;
+    ESP_LOGE(TAG, "QMX IQ mode NOT confirmed after %d re-checks — panadapter will show "
+             "mirrored/aliased spectrum; check QMX System Config IQ Mode setting or "
+             "power-cycle the QMX", IQ_RECHECK_MAX);
+    ui_set_iq_mode_warning(true);
 }
 
 static void poll_task(void *arg)
@@ -2753,6 +2918,7 @@ static void poll_task(void *arg)
      * EVT_DEV_GONE is what a real disconnect raises, so this reuses the entire
      * existing teardown-and-reopen path rather than inventing a second one. */
     int64_t last_wd_check = esp_timer_get_time();
+    s_silent_handed_off = false;           /* a new link: the host has not been asked yet */
 
     int phase = 0;
     int poll_fail = 0;   // consecutive poll-TX failures; one transient timeout must not kill the poll
@@ -2770,7 +2936,26 @@ static void poll_task(void *arg)
                               "gone even though writes still report success. Tearing "
                               "it down so the normal reconnect can run.",
                          (long long)((now_wd - s_last_rx_us) / 1000000));
+                cat_dump_history(now_wd, s_last_rx_us);
+                /* Tell the host. On a Tab5 there is nothing below this link to
+                 * reset (weak, returns false). A host that owns the serial port
+                 * itself can close and reopen it here; tearing down only THIS
+                 * link would leave that port open (2026-11-29: reconnect cycles
+                 * every ~35 s, never answered). Its loss path then raises the
+                 * disconnect itself.
+                 *
+                 * ⛔ THEN DO NOT ALSO TEAR DOWN HERE. Doing both - this
+                 * EVT_DEV_GONE and the host's detach at the same moment - froze
+                 * the host in the first test (2026-11-29 21:42, last log line
+                 * at the watchdog's second). If the host does nothing, the
+                 * next firing (5 s on) falls back to the teardown. */
                 s_last_rx_us = now_wd;          /* do not fire again while it reconnects */
+                if (!s_silent_handed_off && cat_link_silent_hook()) {
+                    s_silent_handed_off = true;
+                    vTaskDelay(pdMS_TO_TICKS(CAT_POLL_INTERVAL_MS));
+                    continue;
+                }
+                s_silent_handed_off = false;
                 xEventGroupSetBits(s_evt_group, EVT_DEV_GONE);
                 vTaskDelay(pdMS_TO_TICKS(CAT_POLL_INTERVAL_MS));
                 continue;
@@ -2836,6 +3021,10 @@ static void poll_task(void *arg)
             s_pending_iq_reassert = false;
             ESP_LOGI(TAG, "re-asserting QMX IQ mode");
             iq_mode_handshake(2);
+            continue;
+        }
+        if (s_iq_recheck_at_us && esp_timer_get_time() >= s_iq_recheck_at_us) {
+            iq_recheck();
             continue;
         }
         // Drain a pending SSB-filter write here (poll-task context owns the
@@ -3229,6 +3418,7 @@ static void poll_task(void *arg)
                         if (n > room) n = room;
                         memcpy(field + lead, msg, n);
                         snprintf(ky, sizeof(ky), "KY%s;", field);
+                        tx_hist_note(ky, strlen(ky));
                         esp_err_t e = cdc_acm_host_data_tx_blocking(
                             s_cdc_dev, (const uint8_t *)ky, strlen(ky), 200);
                         ESP_LOGI(TAG, "CW send [TS480 %s len=%u] -> '%s' (%s)",
@@ -3236,6 +3426,7 @@ static void poll_task(void *arg)
                                  e == ESP_OK ? "ok" : "fail");
                         vTaskDelay(pdMS_TO_TICKS(800));
                     }
+                    tx_hist_note("KY;", 3);
                     cdc_acm_host_data_tx_blocking(s_cdc_dev, (const uint8_t *)"KY;", 3, 200);
                     vTaskDelay(pdMS_TO_TICKS(CAT_POLL_INTERVAL_MS));
                     continue;
@@ -3243,6 +3434,7 @@ static void poll_task(void *arg)
                 snprintf(ky, sizeof(ky), "KY %s;", msg);
             }
             if (ky[0]) {
+                tx_hist_note(ky, strlen(ky));
                 esp_err_t e = cdc_acm_host_data_tx_blocking(s_cdc_dev, (const uint8_t *)ky,
                                                             strlen(ky), 200);
                 ESP_LOGI(TAG, "CW send -> %s (%s)", ky, e == ESP_OK ? "ok" : "fail");
@@ -3268,6 +3460,7 @@ static void poll_task(void *arg)
                 // FA/MD/FW poll for its duration.
                 if (e == ESP_OK) {
                     vTaskDelay(pdMS_TO_TICKS(300));
+                    tx_hist_note("KY;", 3);
                     cdc_acm_host_data_tx_blocking(s_cdc_dev, (const uint8_t *)"KY;", 3, 200);
                 }
                 vTaskDelay(pdMS_TO_TICKS(CAT_POLL_INTERVAL_MS));
@@ -3646,6 +3839,8 @@ static void link_task(void *arg)
                                   "was left transmitting it may still be", rxerr);
             }
 
+            s_iq_recheck_at_us = 0;      /* a new link: re-checks owed to the old one are void */
+            s_iq_rechecks_done = 0;
             iq_mode_handshake(4);
             /* The radio's own CW filter set, once, here (Uwe DL8UG - #350).
              * Link-up rather than polled: eight round trips is a lot to repeat,
@@ -3749,9 +3944,18 @@ static void link_task(void *arg)
             // differently (IQ output, TA TX, MMSSB filter tokens).
             {
                 const char *vn_q = "VN;";
+                uint32_t vn_before = s_vn_answers;
                 esp_err_t verr = cat_tx(vn_q, strlen(vn_q), 200);
                 if (verr == ESP_OK) {
-                    vTaskDelay(pdMS_TO_TICKS(100));  // response handled in process_cat_message
+                    /* Wait for the ANSWER, not a fixed 100 ms: the UI; gate
+                     * below reads the version this reply sets. Randy N4OPI,
+                     * 11-29: his 1_04_015 answered VN; after ~500 ms, the gate
+                     * saw no version and logged "predates UI;", so his radio
+                     * was never identified. Up to 1.5 s, then carry on. */
+                    for (int wi = 0; wi < 75 && s_vn_answers == vn_before; wi++)
+                        vTaskDelay(pdMS_TO_TICKS(20));
+                    if (s_vn_answers == vn_before)
+                        ESP_LOGW(TAG, "VN; not answered in 1.5 s - firmware version unknown for now");
                 } else {
                     ESP_LOGW(TAG, "Failed to query firmware version (VN): 0x%x", verr);
                 }
@@ -3780,9 +3984,15 @@ static void link_task(void *arg)
             // Read CW offset from QMX menu (session value, EEPROM-persisted on QMX side)
             {
                 const char *cw_q = "MMCW|CW offset;";
+                /* Clear, then wait for THIS answer (up to 1.5 s). A fixed 100 ms
+                 * read whatever MM reply was last - Randy N4OPI 11-29: "CW
+                 * offset out of range (4)" from an older reply, and the real
+                 * MM700; arrived 0.4 s later and became the GPS source answer. */
+                s_mm_resp_len = 0;
                 esp_err_t cerr = cat_tx(cw_q, strlen(cw_q), 200);
                 if (cerr == ESP_OK) {
-                    vTaskDelay(pdMS_TO_TICKS(100));
+                    for (int wi = 0; wi < 75 && s_mm_resp_len == 0; wi++)
+                        vTaskDelay(pdMS_TO_TICKS(20));
                     // Response is in s_mm_resp — parse MMnnn;
                     if (s_mm_resp_len >= 4 && strncmp(s_mm_resp, "MM", 2) == 0) {
                         int val = atoi(s_mm_resp + 2);
@@ -3840,7 +4050,8 @@ static void link_task(void *arg)
             {
                 s_rx_vfo_mode = -1;
                 cat_tx("FR;", 3, 200);
-                for (int wi = 0; wi < 10 && s_rx_vfo_mode < 0; wi++) {
+                /* 1.5 s, not 200 ms: Randy's radio answered FR0; ~0.4 s late. */
+                for (int wi = 0; wi < 75 && s_rx_vfo_mode < 0; wi++) {
                     vTaskDelay(pdMS_TO_TICKS(20));
                 }
                 if (s_rx_vfo_mode < 0) {
@@ -3904,7 +4115,10 @@ static void link_task(void *arg)
                 s_mm_resp_len = 0;
                 esp_err_t gerr = cat_tx(gq, strlen(gq), 200);
                 if (gerr == ESP_OK) {
-                    for (int wi = 0; wi < 15 && s_mm_resp_len == 0; wi++) {
+                    /* 1.5 s, not 300 ms: Randy N4OPI 11-29 got the late CW-offset
+                     * reply here ("GPS source: 700;") and his "QMX+ Internal"
+                     * came 26 ms after the wait - his QLG3 went unrecognised. */
+                    for (int wi = 0; wi < 75 && s_mm_resp_len == 0; wi++) {
                         vTaskDelay(pdMS_TO_TICKS(20));
                     }
                     if (s_mm_resp_len >= 3 && strncmp(s_mm_resp, "MM", 2) == 0 &&
@@ -5085,6 +5299,7 @@ void cat_usb_shutdown(void)
      * discipline the comment above describes. cat_tx() reads the global, so
      * routing this would make the last RX command depend on the very handle
      * this function is in the middle of retiring. */
+    tx_hist_note(rx, strlen(rx));
     cdc_acm_host_data_tx_blocking(dev, (const uint8_t *)rx, strlen(rx), 200);
 
     s_cdc_dev = NULL;

@@ -96,6 +96,7 @@ LV_FONT_DECLARE(qmx_mono_25);   /* shared with the radio-menus screen */
 #include "reader_view.h"
 #include "spot_map_view.h"
 #include "qmx_term_view.h"     // "Radio menus" - the QMX's own menu system (#147)
+#include "qmx_term.h"          // qmx_term_left_in_menus() - names the IQ banner's cause
 #include "ft8_test.h"
 #include "esp_lcd_touch.h"
 #include "esp_system.h"        // esp_restart - the drawer's "Restart now" (#270)
@@ -2655,6 +2656,7 @@ static QueueHandle_t s_kbd_q;
 static void kbd_q_drain_cb(lv_timer_t *t);
 static void left_edge_swipe_cb(lv_event_t *e);
 static void bottom_edge_swipe_cb(lv_event_t *e);
+static void power_win_show(void);              /* battery tap - see power_win_show() */
 static void osk_bt_retire_cb(lv_timer_t *t);   /* #273 - retire a stale on-screen keyboard */
 static void right_edge_swipe_cb(lv_event_t *e);
 // top_edge_swipe_cb forward decl REMOVED 2026-09-13 - see the function's own
@@ -3142,6 +3144,7 @@ static int  s_right_edge_swipe_start_x  = -1;
 // drag-to-tune gesture entirely. Capped to BOTTOM_BAR_H so the swipe-up
 // zone exactly matches the bottom bar's own row and nothing more.
 #define BOTTOM_EDGE_ZONE_PX  BOTTOM_BAR_H
+#define BATT_HIT_W           200   /* battery tap -> power window, see bottom_edge_swipe_cb */
 #define EDGE_SWIPE_MIN_DY    60
 // (s_last_qmx_freq_hz declared at top of file)
 
@@ -4353,7 +4356,7 @@ static bool drawer_sec_visible(int id, ui_mode_t mode, bool tune_ok)
         return ft8 && ft8_op_mode_get() == FT8_OP_MODE_JS8;
     /* FT8 and FT4 only: JS8 never hops (ft8_hop.c), so the control would
      * do nothing there. Same sub-mode test as DRAWER_SEC_JS8SUB above. */
-    if (id == DRAWER_SEC_FT8HOP)   /* FT8_HOP_ENABLED: off for v2.1.2, settings.h */
+    if (id == DRAWER_SEC_FT8HOP)   /* FT8_HOP_ENABLED kill switch, settings.h */
         return FT8_HOP_ENABLED && ft8 && ft8_op_mode_get() != FT8_OP_MODE_JS8;
     if (id == DRAWER_SEC_SIMMODE) return ft8;
     if (id == DRAWER_SEC_DISTANCE) return ft8;
@@ -5321,6 +5324,18 @@ static void sim_border_keepalive_cb(lv_timer_t *t)
 // pattern as s_sim_border, for the same reason (later modals are screen
 // children and would otherwise cover it).
 static lv_obj_t *s_iq_warn_banner = NULL;
+static lv_obj_t *s_iq_warn_label = NULL;
+static bool      s_iq_warn_menus_text = false;
+
+/* Two causes, two texts. Randy N4OPI 2026-11-30: a menus exit that failed left
+ * the radio in its menus, Q9 went unanswered, and the banner sent him to the
+ * IQ Mode setting, which was never wrong. When qmx_term knows its last close
+ * did not get the radio out, the banner says that instead.
+ * Both must fit 1280 px in montserrat 22. The old single text measured 1559 px
+ * and lost both ends on screen (his screenshot); these measure 1226 and 1180 px
+ * (sim 2026-11-30). The boot log prints the widths again. */
+#define IQ_WARN_TEXT_IQ    LV_SYMBOL_WARNING " IQ mode not confirmed - spectrum may be mirrored. "                            "Power-cycle the QMX or check IQ Mode.  [tap for help]"
+#define IQ_WARN_TEXT_MENUS LV_SYMBOL_WARNING " The QMX is still in its menus - IQ mode not checked. "                            "Open and close Radio menus, or power-cycle.  [tap]"
 static bool      s_iq_warn_active = false;
 
 // Layer 3 of the context help: a warning the operator cannot act on is only half
@@ -5376,6 +5391,11 @@ static void iq_warn_banner_keepalive_cb(lv_timer_t *t)
         return;
     }
     if (hidden) lv_obj_clear_flag(s_iq_warn_banner, LV_OBJ_FLAG_HIDDEN);
+    bool menus = qmx_term_left_in_menus();
+    if (s_iq_warn_label && (hidden || menus != s_iq_warn_menus_text)) {
+        s_iq_warn_menus_text = menus;
+        lv_label_set_text(s_iq_warn_label, menus ? IQ_WARN_TEXT_MENUS : IQ_WARN_TEXT_IQ);
+    }
     if (reader_view_is_active()) return;   // don't draw over the docs Reader
     lv_obj_move_foreground(s_iq_warn_banner);
 }
@@ -9180,8 +9200,7 @@ static bool wheel_tune_take(int clicks)
  *
  * Operator, 2026-10-30: "Then on Tab5 only: Please implement the same web mouse
  * gesture on the BLE mouse if present". A mouse on this board is almost always
- * the BLE one - the USB host port belongs to the QMX, and a hub puts both
- * behind a Transaction Translator ESP-IDF 5.4.4 does not implement - but
+ * BLE or a full-speed USB mouse on a hub beside the QMX (67d78d77) - and
  * nothing here cares which transport it came from: hid_cursor.c already merges
  * the two into one position and one button bitmask.
  *
@@ -9806,11 +9825,15 @@ void ui_init(lv_display_t *disp)
     lv_obj_add_flag(s_iq_warn_banner, LV_OBJ_FLAG_HIDDEN);
     {
         lv_obj_t *lbl = lv_label_create(s_iq_warn_banner);
-        lv_label_set_text(lbl, LV_SYMBOL_WARNING " QMX IQ mode not confirmed - spectrum may be "
-                           "mirrored/shifted. Power-cycle the QMX or check System Config > IQ Mode.  [tap for help]");
+        s_iq_warn_label = lbl;
+        lv_label_set_text(lbl, IQ_WARN_TEXT_IQ);
         lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
         lv_obj_set_style_text_font(lbl, &lv_font_montserrat_22, 0);
         lv_obj_center(lbl);
+        lv_point_t a, b;
+        lv_text_get_size(&a, IQ_WARN_TEXT_IQ, &lv_font_montserrat_22, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        lv_text_get_size(&b, IQ_WARN_TEXT_MENUS, &lv_font_montserrat_22, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        ESP_LOGI(TAG, "IQ banner text width: IQ %d px, menus %d px (screen 1280)", (int)a.x, (int)b.x);
     }
     lv_timer_create(iq_warn_banner_keepalive_cb, 1000, NULL);
 
@@ -12783,6 +12806,7 @@ void ui_push_spectrum(const float *bins, int n_bins)
      * It also costs the full 20 ms, so it lands in
      * render_push_spacing()'s push_max_us looking like a slow draw. */
     if (!display_lock(RENDER_PATH_LOCK_MS)) { s_spec_lock_fail++; return; }
+    if (!s_spec_canvas_buf) { display_unlock(); return; }   /* parked meanwhile */
 
     /* The CW page's keyer pane covers columns [0, X0); the view is drawn into
      * [X0, DISPLAY_H_RES). X0 is 0 on every other page, so the panadapter path
@@ -14019,6 +14043,115 @@ static bool split_canvases_resize(int spec_rows, int wf_rows)
     return true;
 }
 
+/* ⛔⛔ THE PANADAPTER HANDS ITS CANVASES TO WSPR (2026-11-27).
+ *
+ * Bryan N0LUF on v2.1.2: WSPR "out of memory" again. b7de64a0 gave back
+ * v2.1.1's 1.24 MB, but WSPR needs ~11.5 MB and bench1 kept only 363-783 KB
+ * after it started. Bryan's split (spectrum 142 / waterfall 428 rows) holds
+ * ~0.3 MB more than the default, and his decoder arena failed in 720 KB
+ * pieces with 3.4 MB free but fragmented.
+ *
+ * The panadapter's spectrum + double-height waterfall canvases (2.4-3.6 MB
+ * by the split) are HIDDEN for the whole time the WSPR page is up, so they
+ * are freed on entry and allocated again on exit. The LVGL objects are
+ * pointed at a one-row dummy first, so nothing can draw from freed memory.
+ * Both writers re-check the buffer AFTER taking display_lock, because the
+ * park runs under that lock and a writer may have passed its first check.
+ *
+ * If the allocation on exit fails (WSPR's task may still be releasing), a
+ * 500 ms LVGL timer retries until it succeeds; the panadapter shows nothing
+ * until then, never a dangling buffer. */
+static uint8_t   *s_canvas_dummy;
+static bool       s_canvases_parked;
+static lv_timer_t *s_unpark_timer;
+
+static void pan_canvases_park(void)
+{
+    if (s_canvases_parked || !s_spec_canvas_buf || !s_wf_canvas_buf) return;
+    const size_t dsz = LV_CANVAS_BUF_SIZE(WF_CANVAS_W, 1, 16, LV_DRAW_BUF_STRIDE_ALIGN);
+    if (!s_canvas_dummy) s_canvas_dummy = heap_caps_calloc(1, dsz, MALLOC_CAP_SPIRAM);
+    if (!s_canvas_dummy) { ESP_LOGW(TAG, "canvas park: no dummy buffer - kept"); return; }
+
+    if (s_spec_canvas)
+        lv_canvas_set_buffer(s_spec_canvas, s_canvas_dummy, DISPLAY_H_RES, 1,
+                             LV_COLOR_FORMAT_RGB565);
+    if (s_wf_canvas)
+        lv_canvas_set_buffer(s_wf_canvas, s_canvas_dummy, WF_CANVAS_W, 1,
+                             LV_COLOR_FORMAT_RGB565);
+    uint8_t *sp = s_spec_canvas_buf, *wf = s_wf_canvas_buf;
+    s_spec_canvas_buf = NULL;            /* writers see this and return */
+    s_wf_canvas_buf   = NULL;
+    heap_caps_free(sp);
+    heap_caps_free(wf);
+    s_canvases_parked = true;
+    ESP_LOGI(TAG, "canvas park: spectrum %d + waterfall 2x%d rows freed for WSPR "
+                  "(%u KB PSRAM free now)", s_spec_alloc_h, s_wf_alloc_h,
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+}
+
+static bool pan_canvases_unpark(void)
+{
+    if (!s_canvases_parked) return true;
+    const int sh = SPECTRUM_H, wh = WATERFALL_H;
+    const size_t spec_sz = LV_CANVAS_BUF_SIZE(DISPLAY_H_RES, sh, 16, LV_DRAW_BUF_STRIDE_ALIGN);
+    const size_t wf_sz   = LV_CANVAS_BUF_SIZE(WF_CANVAS_W, wh * 2, 16, LV_DRAW_BUF_STRIDE_ALIGN);
+    /* Asked first, so a retry while WSPR is still releasing does not log a
+     * heapwatch "ALLOC FAILED" error every 500 ms (bench1: the first try
+     * after every WSPR exit failed, the retry 0.55 s later succeeded). */
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) < wf_sz) return false;
+    uint8_t *sp = heap_caps_calloc(1, spec_sz, MALLOC_CAP_SPIRAM);
+    uint8_t *wf = heap_caps_calloc(1, wf_sz, MALLOC_CAP_SPIRAM);
+    if (!sp || !wf) {
+        heap_caps_free(sp);
+        heap_caps_free(wf);
+        return false;
+    }
+    s_spec_alloc_h = sh;
+    s_wf_alloc_h   = wh;
+    if (s_spec_canvas) {
+        lv_canvas_set_buffer(s_spec_canvas, sp, DISPLAY_H_RES, sh, LV_COLOR_FORMAT_RGB565);
+        lv_obj_align(s_spec_canvas, LV_ALIGN_TOP_LEFT, 0, 0);
+    }
+    if (s_wf_canvas) {
+        lv_canvas_set_buffer(s_wf_canvas, wf, WF_CANVAS_W, wh * 2, LV_COLOR_FORMAT_RGB565);
+        lv_obj_set_size(s_wf_canvas, WF_CANVAS_W, WATERFALL_H);
+        lv_image_set_inner_align(s_wf_canvas, LV_IMAGE_ALIGN_TOP_LEFT);
+        s_wf_head = 0;
+        lv_image_set_offset_y(s_wf_canvas, 0);
+    }
+    s_spec_canvas_buf = sp;              /* published last: writers may run now */
+    s_wf_canvas_buf   = wf;
+    s_canvases_parked = false;
+    s_frame_ytop_valid = false;
+    if (s_peak_buk)
+        for (int i = 0; i < PEAK_BUCKETS * DISPLAY_H_RES; i++) s_peak_buk[i] = (int16_t)SPECTRUM_H;
+    if (s_peak_show)
+        for (int i = 0; i < DISPLAY_H_RES; i++) s_peak_show[i] = (int16_t)SPECTRUM_H;
+    wf_clear_all();
+    if (s_spec_canvas) lv_obj_invalidate(s_spec_canvas);
+    ESP_LOGI(TAG, "canvas unpark: spectrum %d + waterfall 2x%d rows back (%u KB)",
+             sh, wh, (unsigned)((spec_sz + wf_sz) / 1024));
+    return true;
+}
+
+static void unpark_retry_cb(lv_timer_t *t)
+{
+    if (ui_mode_get() == UI_MODE_WSPR) return;          /* went back in - wait */
+    if (pan_canvases_unpark()) {
+        lv_timer_delete(t);
+        s_unpark_timer = NULL;
+    }
+}
+
+/* Called on every exit from WSPR, under the display lock (LVGL task). */
+static void pan_canvases_unpark_or_retry(void)
+{
+    if (pan_canvases_unpark()) return;
+    ESP_LOGI(TAG, "canvas unpark: no PSRAM yet (%u KB free) - retrying every 500 ms",
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    if (!s_unpark_timer) s_unpark_timer = lv_timer_create(unpark_retry_cb, 500, NULL);
+}
+
 static void ui_apply_spectrum_h(int h, bool final)
 {
     if (h < SPECTRUM_H_MIN) h = SPECTRUM_H_MIN;
@@ -14389,6 +14522,7 @@ void ui_push_waterfall_row(const uint8_t *rgb565_row)
      * repeated one, so it is if anything more visible than a lost trace.
      * Swept with its sibling rather than left for the next report. */
     if (!display_lock(RENDER_PATH_LOCK_MS)) { s_wf_row_lock_fail++; return; }
+    if (!s_wf_canvas_buf) { display_unlock(); return; }     /* parked meanwhile */
 
     /* FIRST: move the existing history if the viewport has moved since the last
      * tick, so this row lands beside the right history rather than on top of
@@ -15773,6 +15907,13 @@ static void bottom_edge_swipe_cb(lv_event_t *e)
             // pack_manual.py fails the build if that heading is ever renamed.
             ESP_LOGI("ui", "SD indicator tapped (x=%d)", (int)be_start_x);
             help_open(HELP_SD_BENEFITS);
+        } else if (be_decided == 0 && be_start_x >= 0 && be_start_x < BATT_HIT_W) {
+            /* The battery: icon at x=8, its text from x=44. 200 px wide and the
+             * full 36 px bar - the bar cannot give 8 mm of height, so the width
+             * does (17 mm). After the SD dot so that keeps its own target; the
+             * update line's widest hit starts at x=226, clear of it. */
+            ESP_LOGI("ui", "battery tapped (x=%d)", (int)be_start_x);
+            power_win_show();
         } else if (be_decided == 0 && bottom_grip_tap(e, be_start_x)) {
             /* Ahead of the clock AND of the update line on purpose, and this
              * ORDER IS THE WHOLE FIX: both of those targets are an x range
@@ -17071,151 +17212,11 @@ void ui_set_vfo_switched_notice(const char *was)
 
 void ui_toast(const char *msg) { ui_toast_ms(msg, 1500); }
 
-/* ---- #298 the one-time "you can switch back" notice -----------------------
- *
- * Shown ONCE in the life of a unit, then never again - the flag is written the
- * moment it is shown, and also the moment the operator touches the switch
- * themselves, because at that point they plainly know it exists.
- *
- * ⛔ ONCE, not once per boot. This file records why: the "power-cycle the QMX"
- * toasts were removed in v1.8.0 for firing repeatedly at an ordinary state,
- * and the operator's word for that was "irritating and for no use".
- *
- * It waits for the panadapter to be on screen with the drawer shut, because a
- * notice about the spectrum shown over the FT8 or WSPR page describes nothing
- * the reader can see. If the unit boots into FT8 the timer simply keeps
- * waiting, and the notice arrives whenever they first swipe across. */
-static lv_timer_t *s_still_notice_timer = NULL;
-static uint32_t    s_still_notice_armed_ms = 0;
-
-/* ⛔ A WINDOW, NOT A TOAST. A toast is the wrong shape for this: the display has
- * changed under someone who did not ask for it, they have to READ where the
- * switch is, and a message that removes itself on a timer is either missed or
- * gone before they can act. It is shown exactly ONCE in the life of the unit,
- * so it has to survive being looked away from - it waits for a press. */
-static lv_obj_t *s_still_modal = NULL;
-
-/* ⛔ HIDE, NEVER DELETE - and this crashed the device before it was hidden.
- *
- * This called lv_obj_delete(s_still_modal) from the OK button's own CLICKED
- * handler. That button is a DESCENDANT of the object being deleted, so LVGL was
- * still dispatching the event through memory the callback had just freed:
- * "Guru Meditation: Core 0 panic'ed (Load access fault)", MTVAL 0x1c, straight
- * after the press, taking the panel down with it - the operator saw it as a
- * cyan screen and asked whether he should be worried. He should have.
- *
- * Every other modal in this project (tune_modal, and the rest) hides with
- * LV_OBJ_FLAG_HIDDEN and keeps the objects. That is not a style choice - it is
- * why none of them can do this. Deleting from inside an event handler needs
- * lv_obj_delete_async() at minimum; hiding needs nothing and matches the
- * codebase. */
-static void still_notice_ok_cb(lv_event_t *e)
-{
-    (void)e;
-    if (s_still_modal) lv_obj_add_flag(s_still_modal, LV_OBJ_FLAG_HIDDEN);
-}
-
-static void still_notice_show(void)
-{
-    if (s_still_modal) {                       /* built already - just show it */
-        lv_obj_remove_flag(s_still_modal, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_move_foreground(s_still_modal);
-        return;
-    }
-    s_still_modal = lv_obj_create(lv_screen_active());
-    lv_obj_set_size(s_still_modal, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_pos(s_still_modal, 0, 0);
-    lv_obj_set_style_bg_color(s_still_modal, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_bg_opa(s_still_modal, UI_OPA_MODAL_SCRIM, 0);
-    lv_obj_set_style_border_width(s_still_modal, 0, 0);
-    lv_obj_set_style_radius(s_still_modal, 0, 0);
-    lv_obj_set_style_pad_all(s_still_modal, 0, 0);
-    lv_obj_clear_flag(s_still_modal, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *p = lv_obj_create(s_still_modal);
-    /* 520 tall, not 440: at 440 the OK button sat on top of the last line -
-     * which is the menu path, the one line the window exists to deliver. The
-     * body is laid out from the top and the button from the bottom, so they
-     * meet in the middle and nothing warns you when they collide.
-     *
-     * Sized with real margin rather than the arithmetic minimum: my estimate of
-     * the wrapped body was 10 lines and 18 px of clearance, and an estimate of
-     * how text wraps is exactly the thing that put the button on the last line
-     * in the first place. 580 leaves ~78 px. */
-    lv_obj_set_size(p, 1100, 580);
-    lv_obj_align(p, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_style_bg_color(p, lv_color_hex(0x1c2128), 0);
-    lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(p, lv_color_hex(UI_COLOR_BORDER), 0);
-    lv_obj_set_style_border_width(p, 2, 0);
-    lv_obj_set_style_radius(p, 10, 0);
-    lv_obj_set_style_pad_all(p, 28, 0);
-    lv_obj_clear_flag(p, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *t2 = lv_label_create(p);
-    lv_label_set_text(t2, "With this FW spectrum can hold still");
-    lv_obj_set_style_text_color(t2, lv_color_hex(UI_COLOR_ACCENT_GOLD), 0);
-    lv_obj_set_style_text_font(t2, &lv_font_montserrat_48, 0);
-    lv_obj_align(t2, LV_ALIGN_TOP_MID, 0, 0);
-
-    lv_obj_t *b = lv_label_create(p);
-    lv_label_set_long_mode(b, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(b, 1040);
-    lv_label_set_text(b,
-        "The spectrum and waterfall stay where they are while you tune, and the "
-        "amber VFO marker moves across them - so a signal keeps its place on "
-        "screen instead of the whole display sliding under it.\n\n"
-        "The hatched area is frequency the QMX cannot send us, so nothing is "
-        "ever drawn there.\n\n"
-        "To go back to the display you had before, with the VFO fixed in the "
-        "middle:\n      Settings  ->  Spectrum  ->  Still spectrum");
-    lv_obj_set_style_text_color(b, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(b, &lv_font_montserrat_24, 0);
-    lv_obj_align(b, LV_ALIGN_TOP_LEFT, 0, 92);   /* clear of the 48 px title */
-
-    lv_obj_t *ok = lv_btn_create(p);
-    lv_obj_set_size(ok, 200, 64);
-    lv_obj_align(ok, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_style_bg_color(ok, lv_color_hex(UI_COLOR_PRIMARY), 0);
-    lv_obj_set_style_border_color(ok, lv_color_hex(UI_COLOR_PRIMARY_BORDER), 0);
-    lv_obj_set_style_border_width(ok, 2, 0);
-    lv_obj_set_style_radius(ok, 8, 0);
-    lv_obj_add_event_cb(ok, still_notice_ok_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *okl = lv_label_create(ok);
-    lv_label_set_text(okl, "OK");
-    lv_obj_set_style_text_font(okl, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_text_color(okl, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_center(okl);
-
-    lv_obj_move_foreground(s_still_modal);
-}
-
-static void still_notice_cb(lv_timer_t *t)
-{
-    /* Nothing to say to someone who has already turned it off. */
-    if (!ui_get_still_view()) goto done;
-    if (ui_mode_get() != UI_MODE_PANADAPTER) return;    /* keep waiting */
-    if (s_drawer_open) return;
-    /* Let the screen settle first - competing with the QMX-wait prompt and the
-     * first spectrum frames would put this behind them. */
-    if (lv_tick_get() - s_still_notice_armed_ms < 8000) return;
-
-    still_notice_show();
-    ESP_LOGI(TAG, "still display: one-time notice shown");
-
-done:
-    settings_set_still_notice_done(true);
-    lv_timer_delete(t);
-    s_still_notice_timer = NULL;
-}
-
-void ui_still_notice_arm(bool armed)
-{
-    if (!armed || s_still_notice_timer) return;
-    if (s_still_modal) lv_obj_add_flag(s_still_modal, LV_OBJ_FLAG_HIDDEN);
-    s_still_notice_armed_ms = lv_tick_get();
-    s_still_notice_timer = lv_timer_create(still_notice_cb, 1000, NULL);
-}
+/* #298 one-time "With this FW spectrum can hold still" window: REMOVED
+ * 2026-11-28 on the operator's word - it told existing users the story of the
+ * new default when it arrived; for a new user it is history. The still display
+ * itself is unchanged. Its hide-not-delete crash lesson lives in git history
+ * and at rtty_screen_view.c type_is_open(). */
 
 /* 1500 ms is right for "saved" or "already tuned there". It is far too short
  * for anything the operator has to READ and then act on, and a notice they
@@ -20836,9 +20837,6 @@ static void drawer_check_still_cb(lv_event_t *e)
     bool on = lv_obj_has_state(cb, LV_STATE_CHECKED);
     ui_set_still_view(on);
     settings_set_still_view(on);
-    /* Whichever way they went, they have now MADE the choice, so the one-time
-     * notice has done its job and must not appear again. */
-    settings_set_still_notice_done(true);
     drawer_still_refresh_label();
 }
 
@@ -22310,14 +22308,148 @@ static void drawer_sdeject_btn_cb(lv_event_t *e)
  * mid-transaction - so the device forced the very fault we spent a day
  * chasing. esp_restart() runs the registered shutdown handlers, which now
  * include the SD teardown as well as USB. */
-static void drawer_reboot_btn_cb(lv_event_t *e)
+static void ui_restart_now(void)
 {
-    (void)e;
+    ESP_LOGW(TAG, "operator asked for a restart");
     ui_toast_ms("Restarting - your QMX will need a power cycle afterwards, "
                 "as it does after any Tab5 restart.", 4000);
     lv_timer_handler();
     vTaskDelay(pdMS_TO_TICKS(1200));
     esp_restart();
+}
+
+static void drawer_reboot_btn_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_restart_now();
+}
+
+/* The toast and the pause before ui_power_off_safely(), shared by the drawer's
+ * two-tap button and the power window, so the two can never drift apart. */
+static void ui_power_off_now(void)
+{
+    ui_toast_ms("Powering off - the radio is put back into receive first.", 2000);
+    lv_timer_handler();
+    vTaskDelay(pdMS_TO_TICKS(600));
+    ui_power_off_safely();
+}
+
+/* THE POWER WINDOW - a tap on the battery in the bottom bar (2026-11-28).
+ *
+ * The Tab5's hardware button cuts power with no warning (see
+ * ui_power_off_safely()): a transmission can be left keyed and a pending
+ * settings write lost. Measured on bench1 2026-11-28: a button off/on logs
+ * reset_reason=other-watchdog. This window is the quick SAFE route: Power off
+ * goes through ui_power_off_safely() (radio to RX, settings flushed), Restart
+ * through esp_restart() and its shutdown handlers.
+ *
+ * One tap on either big button acts - the window itself is the confirmation,
+ * which is the operator's design. The drawer keeps its own two-tap Power off.
+ * The backdrop or Cancel closes it with nothing done.
+ *
+ * Sizes, for the 8 mm touch-target rule (Tab5: 0.0865 mm/px): the two action
+ * buttons 260x220 px (22x19 mm), Cancel 200x96 px (17x8 mm). */
+static lv_obj_t *s_power_win;
+
+static void power_win_close(void)
+{
+    if (!s_power_win) return;
+    lv_obj_delete_async(s_power_win);
+    s_power_win = NULL;
+}
+
+static void power_win_backdrop_cb(lv_event_t *e)
+{
+    /* Only a tap on the backdrop itself; the panel does not bubble. */
+    if (lv_event_get_target(e) == lv_event_get_current_target(e)) power_win_close();
+}
+
+static void power_win_cancel_cb(lv_event_t *e) { (void)e; power_win_close(); }
+
+static void power_win_off_cb(lv_event_t *e)
+{
+    (void)e;
+    ESP_LOGW(TAG, "operator asked for power off from the power window");
+    if (s_power_win) lv_obj_add_flag(s_power_win, LV_OBJ_FLAG_HIDDEN);
+    ui_power_off_now();
+}
+
+static void power_win_restart_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_power_win) lv_obj_add_flag(s_power_win, LV_OBJ_FLAG_HIDDEN);
+    ui_restart_now();
+}
+
+static lv_obj_t *power_win_button(lv_obj_t *panel, int x, int y, int w, int h,
+                                  uint32_t bg, const char *sym, const char *text,
+                                  lv_event_cb_t cb)
+{
+    lv_obj_t *b = lv_button_create(panel);
+    lv_obj_set_size(b, w, h);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_set_style_bg_color(b, lv_color_hex(bg), 0);
+    lv_obj_set_style_radius(b, 14, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    if (sym) {
+        lv_obj_t *i = lv_label_create(b);
+        lv_label_set_text(i, sym);
+        lv_obj_set_style_text_font(i, &lv_font_montserrat_48, 0);
+        lv_obj_set_style_text_color(i, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align(i, LV_ALIGN_CENTER, 0, -24);
+    }
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, text);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, sym ? 44 : 0);
+    return b;
+}
+
+static void power_win_show(void)
+{
+    if (s_power_win) return;
+    lv_obj_t *bd = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(bd, DISPLAY_H_RES, DISPLAY_V_RES);
+    lv_obj_set_pos(bd, 0, 0);
+    lv_obj_set_style_bg_color(bd, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(bd, LV_OPA_60, 0);
+    lv_obj_set_style_border_width(bd, 0, 0);
+    lv_obj_set_style_radius(bd, 0, 0);
+    lv_obj_set_style_pad_all(bd, 0, 0);
+    lv_obj_clear_flag(bd, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(bd, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(bd, power_win_backdrop_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *p = lv_obj_create(bd);
+    lv_obj_set_size(p, 640, 440);
+    lv_obj_center(p);
+    lv_obj_set_style_bg_color(p, lv_color_hex(0x10283F), 0);
+    lv_obj_set_style_border_color(p, lv_color_hex(0x3FA9F5), 0);
+    lv_obj_set_style_border_width(p, 2, 0);
+    lv_obj_set_style_radius(p, 16, 0);
+    lv_obj_set_style_pad_all(p, 0, 0);
+    lv_obj_clear_flag(p, LV_OBJ_FLAG_SCROLLABLE);   /* clickable: a tap here stays here */
+
+    lv_obj_t *t = lv_label_create(p);
+    lv_label_set_text(t, "Power");
+    lv_obj_set_style_text_font(t, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(t, lv_color_hex(0xE6F1FB), 0);
+    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 14);
+
+    power_win_button(p,  40, 60, 260, 220, 0xA32D2D, LV_SYMBOL_POWER,   "Power off",
+                     power_win_off_cb);
+    power_win_button(p, 336, 60, 260, 220, 0x185FA5, LV_SYMBOL_REFRESH, "Restart",
+                     power_win_restart_cb);
+    lv_obj_t *c = power_win_button(p, 218, 312, 200, 96, 0x10283F, NULL, "Cancel",
+                                   power_win_cancel_cb);
+    lv_obj_set_style_border_color(c, lv_color_hex(0x85B7EB), 0);
+    lv_obj_set_style_border_width(c, 2, 0);
+
+    s_power_win = bd;
+    ESP_LOGI(TAG, "power window opened");
 }
 
 /* Power off from the glass. ui_power_off_safely() stands the robot down,
@@ -22348,10 +22480,7 @@ static void drawer_poweroff_btn_cb(lv_event_t *e)
     if (lbl) lv_label_set_text(lbl, "Power off the Tab5");
 
     ESP_LOGW(TAG, "operator asked for power off from the drawer");
-    ui_toast_ms("Powering off - the radio is put back into receive first.", 2000);
-    lv_timer_handler();
-    vTaskDelay(pdMS_TO_TICKS(600));
-    ui_power_off_safely();
+    ui_power_off_now();
 }
 
 /* Power the QMX ON from the glass. A radio that is off has no USB device, so
@@ -22844,6 +22973,7 @@ void ui_apply_saved_mode_view(void)
         lv_obj_t *f = ft8_screen_view_get_container();
         if (f) { ft8_screen_view_hide(); lv_obj_set_x(f, 0); }
         wspr_screen_view_show();
+        pan_canvases_park();     /* a boot straight into WSPR gets the room too */
         spots_lane_set_visible(false);
         /* ⛔ THIS LINE WAS MISSING, and its absence was invisible because the
          * same page entered by SWIPING was correct - only a Tab5 that woke up
@@ -23078,6 +23208,7 @@ static void ui_set_base_mode(ui_mode_t next, bool animate)
     } else if (cur == UI_MODE_WSPR) {
         wspr_rx_stop();               /* frees 8.6 MB and releases the capture */
         wspr_screen_view_hide();
+        pan_canvases_unpark_or_retry();   /* see pan_canvases_park() */
         /* WSPR no longer owns Max. PA voltage the instant wspr_rx_stop()
          * clears s_run - hand it back to the general Output power target
          * right away, rather than leaving the radio at whatever dBm WSPR
@@ -23103,6 +23234,7 @@ static void ui_set_base_mode(ui_mode_t next, bool animate)
         hide_panadapter_widgets_instant();
         if (ft8) { ft8_screen_view_hide(); lv_obj_set_x(ft8, 0); }
         wspr_screen_view_show();
+        pan_canvases_park();          /* before the RX task claims its 11.5 MB */
         wspr_rx_start();              /* sets nothing else - the mode is already WSPR */
         spots_lane_set_visible(false);
         apply_edge_grips_for_mode(UI_MODE_WSPR);
@@ -23969,7 +24101,8 @@ static lv_obj_t *s_osk_cur = NULL;   /* the on-screen keyboard currently shown *
  * cached. */
 bool ui_phys_kbd_active(void)
 {
-    return bt_hid_keyboard_active() || tab5_keyboard_present();
+    return bt_hid_keyboard_active() || tab5_keyboard_present() ||
+           usb_hid_keyboard_present();
 }
 
 void ui_osk_show(lv_obj_t *kb)

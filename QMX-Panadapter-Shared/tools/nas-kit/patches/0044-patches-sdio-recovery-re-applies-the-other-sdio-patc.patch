@@ -1,4 +1,4 @@
-From c5adc919401a617b94a4968544966598443d0cab Mon Sep 17 00:00:00 2001
+From f09f05009773ec6e70edf13f098caaa8178f95b9 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 15 Nov 2026 08:16:58 -0600
 Subject: [PATCH 44/54] patches: sdio recovery re-applies the other sdio

@@ -1,4 +1,4 @@
-From 9eaefed3d4f34aa2d8a32ce994979201179309da Mon Sep 17 00:00:00 2001
+From 4ec23e116f6df3c7217c56b5af06567459ca9e2f Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Wed, 14 Oct 2026 11:14:16 -0500
 Subject: [PATCH 15/54] web: 10-burst test button on the FT8 page
@@ -16,7 +16,7 @@ Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
  1 file changed, 93 insertions(+), 1 deletion(-)
 
 diff --git a/main/net/www/index.html b/main/net/www/index.html
-index 41ab003d..ba6409fb 100644
+index 7c854811..0244179c 100644
 --- a/main/net/www/index.html
 +++ b/main/net/www/index.html
 @@ -1404,7 +1404,7 @@
