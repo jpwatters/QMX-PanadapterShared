@@ -294,6 +294,33 @@ typedef struct {
      * second tap and can lose the slot. The closing 73 still opens the
      * window: there is no exchange left to automate. */
     bool    tap_auto_work;
+    /* --- Keep calling a station that is busy with someone else (issue #30,
+     * Dan AD8LV, 2026-12-01), for the operator's OWN pounces. Off = today's
+     * busy-abandon + 5-minute recall. On = keep calling every cycle as WSJT-X
+     * does while Enable TX is lit, until the ordinary timeout; in a pile that
+     * is the only thing that gets a weak station through, because the DX
+     * picks from whoever is calling when they finish. The robot and
+     * Auto-work-pileup keep moving on: they chose the target off a list.
+     * Appended - an old NVS blob reads back 0 (off). */
+    bool    keep_calling_busy;
+    /* --- DXCC roster (issue 25, Dan AD8LV) - appended; an old NVS blob reads
+     * back 0: show everyone, wanted = new entity, count Mixed. The COUNTRY
+     * cell's colour is unconditional (award.c); these only filter the list. */
+    bool    roster_only_wanted;  // display only: hide rows whose entity is not wanted
+    uint8_t roster_wanted;       // 0 = new entity (or new band in band mode), 1 = not confirmed
+    uint8_t roster_band_mode;    // 0 = Mixed (any band), 1 = the band the row was heard on
+    /* Slice 2 - appended, an old blob reads back 0 (off). */
+    bool    roster_lotw_only;    // hide calls with no LoTW upload in 183 days. Never hides
+                                 // a new entity / new band (the DXpedition exemption,
+                                 // award_roster_shown) or while the list is not loaded.
+    bool    roster_new_calls;    // a call never worked on any band is also wanted
+    bool    roster_rr73_cq;      // CQ only: a station signing off (RR73/RRR/73) counts as calling
+    /* Slice 3 - appended, an old blob reads back 0 (off). */
+    bool    roster_wavelog;      // pull confirmations from Wavelog (the Cloudlog URL/key/
+                                 // station) at start and every 6 h - wavelog_pull.h
+    /* States (issue 25 item 1) - appended, an old blob reads back 0 (none). */
+    uint8_t roster_sub_groups;   // bit g = also want a State/province of subdiv group g
+                                 // (subdiv.h: 0 US, 1 CA, 2 AU, 3 JA, 4 RU, 5 CN, 6 MX, 7 DE)
 } ft8_filters_t;
 
 // Power calibration ("Calibrate Power" WSPR-drawer button, main/ui/
@@ -507,6 +534,11 @@ typedef struct {
     // the XML Callsign Lookup service.
     char     qrz_lookup_user[40];
     char     qrz_lookup_pass[40];
+    // HamQTH.com XML lookup (free account), for net/state_lookup.c: the
+    // State/province of a station the roster cannot place from call or grid.
+    // Typed by the operator on the web page; sent nowhere but HamQTH.
+    char     hamqth_user[40];
+    char     hamqth_pass[40];
     uint32_t eqsl_uploaded_n; // count of ADIF records already uploaded to eQSL
     // Cloudlog / Wavelog (#171). Self-hosted, so the ADDRESS is the operator's -
     // the only upload target here whose host is not hardcoded. May be plain http
@@ -567,6 +599,11 @@ typedef struct {
     // at A+offset for as long as the feature is on and the mode is CW.
     // Yaesu calls the equivalent "CLAR TX"; the QMX has no XIT of its own.
     int16_t  cw_tx_offset_hz;
+    // F36: WPM for keyboard and memory sends, 5..40; 0 = same as the paddle.
+    uint8_t  cw_send_wpm;
+    // F36: paddle speed + 1 while the radio is at the send speed, else 0. Not
+    // exported: it is the state of one radio, not a preference.
+    uint8_t  cw_ks_restore;
     // SWR protection during transmit, in units of 0.1 (25 = 2.5:1). 0 = off.
     // The QMX reports SWR over CAT (SW;) while keyed, so a burst can be cut
     // short and latched off rather than driving a mismatched load for the
@@ -764,7 +801,7 @@ typedef struct {
     // the menu at this time and selecting it seems to nuisance upon each
     // boot-up."
     bool     drawer_expert;
-    bool     pskreporter_en;  // FT8/FT4: report real decodes to pskreporter.info (UDP, batched ~5 min;
+    bool     pskreporter_en;  // FT8/FT4/WSPR: report real decodes to pskreporter.info (UDP, batched ~5 min;
                               // needs callsign+grid; never in simulation mode; default TRUE - same
                               // as WSJT-X ships; drawer checkbox turns it off)
     uint16_t tx_tone_hz;      // FT8/FT4 TX audio tone preference in Hz (default 1500). What the pane's
@@ -788,6 +825,7 @@ typedef struct {
     // change DURING an activation, which is the case that matters.
     uint8_t  act_type;
     char     act_ref[16];     // "DL-0123" (POTA) or "OZ/SJ-001" (SOTA)
+    char     act_sig[10];     // programme name when act_type is SETTINGS_ACT_OTHER
     char     fd_class[4];     // Field Day class, e.g. "16A" (1-2 digit transmitter count + category letter)
     char     fd_section[4];   // Field Day ARRL/RAC section abbreviation, e.g. "EMA"
     bool     sim_mode_en;     // FT8 simulation mode: phantom stations, real radio never keyed (default false)
@@ -1087,6 +1125,16 @@ void settings_init(void);
 // written. Always succeeds (falls back to defaults silently).
 void settings_load_all(qmx_settings_t *out);
 
+/* T228: qmx_settings_t is 4376 bytes (measured 2026-12-13). Never put one on a
+ * task stack. SETTINGS_ON_HEAP(s) gives a zeroed PSRAM buffer that is freed
+ * when s goes out of scope; fill it with settings_load_all(s). Never NULL:
+ * without memory it returns one shared spare, so a reader still works.
+ * check_settings_stack.py refuses a build that declares one on the stack. */
+qmx_settings_t *settings_buf_alloc(void);
+void settings_buf_free(qmx_settings_t **p);
+#define SETTINGS_ON_HEAP(name) \
+    qmx_settings_t *name __attribute__((cleanup(settings_buf_free))) = settings_buf_alloc()
+
 // Per-field setters. Each schedules a debounced flush to NVS — fast
 // repeated calls (e.g. a slider drag) only result in one flash write
 // after the user pauses.
@@ -1211,6 +1259,7 @@ void settings_set_onboarded(bool v);
 void settings_set_ft8_filters(const ft8_filters_t *f);
 /* Narrow accessor for the row-tap path (taskLVGL) - see settings_get_ft8_skip_tx1(). */
 bool settings_get_ft8_tap_auto_work(void);
+bool settings_get_ft8_keep_calling_busy(void);   // narrow, issue #30
 bool settings_get_ft8_skip_tx1(void);     // narrow: ft8_filters.skip_tx1, read on taskLVGL
 /* FT8/FT4 BAND HOPPING (T220) kill switch. It was 0 for v2.1.2 (operator,
  * 2026-11-26: release everything "except the band hopping"). Back to 1 on
@@ -1229,7 +1278,10 @@ int      settings_get_ft8_cq_parity(void);      // narrow: -1 any, 0 even, 1 odd
 bool     settings_get_ft8_hop_cq_split(void);   // narrow
 bool     settings_get_ft8_auto_pileup(void);    // narrow: ft8_filters.auto_pileup
 uint8_t  settings_get_wspr_hop_stay_cycles(void); // narrow, 1..30
+uint16_t settings_get_wspr_hop_mask(void);        // narrow, same reason as ft8_hop_mask
 bool settings_get_ft8_robot_en(void);     // narrow: ft8_filters.robot_en, same reason
+bool settings_get_roster_lotw_only(void); // narrow: the LoTW list is fetched only while on
+bool settings_get_roster_wavelog(void);   // narrow: the Wavelog pull runs only while on
 void settings_set_kbd_bindings(const kbd_bindings_t *b);
 
 // RX audio output: enable demodulated audio on the Tab5 speaker/headphone
@@ -1263,6 +1315,10 @@ void settings_set_qmx_vol_db(uint8_t db);
  * ui.c's drawer control by restating its own copy of the number. */
 #define CW_TX_OFFSET_MAX_HZ 300
 void settings_set_cw_tx_offset_hz(int16_t hz);
+void    settings_set_cw_send_wpm(uint8_t wpm);      /* 0 = same as the paddle */
+uint8_t settings_get_cw_send_wpm(void);
+void    settings_set_cw_ks_restore(uint8_t wpm_p1); /* cat.c only */
+uint8_t settings_get_cw_ks_restore(void);
 /* Scalar read of the same value. Exists so cat.c's poll task can check it every
  * 50 ms WITHOUT putting a ~500-byte qmx_settings_t on its 4 KB stack - the same
  * reason settings_wifi_known_count() exists (see CLAUDE.md, "Task stacks on
@@ -1514,7 +1570,13 @@ bool settings_get_activation_ref(char *out, size_t out_sz);
 // "POTA" / "SOTA" / NULL. The exact strings ADIF's MY_SIG expects.
 const char *settings_activation_sig_name(void);
 // How many programmes the table holds, including index 0 ("not activating").
+#define SETTINGS_ACT_OTHER 8            // k_act[] id, persisted
+// Programme name used by SETTINGS_ACT_OTHER ("LLOTA", "COTA", ...).
+void settings_set_activation_sig(const char *sig);
 uint8_t settings_activation_type_count(void);
+// Text of the Other button: the programme picked for it, or "Other" when none
+// was picked or the saved one now has a button of its own.
+const char *settings_activation_other_label(void);
 // "POTA"/"SOTA"/"WWFF"/"IOTA"/"GMA"/"WCA"/"WWBOTA" for a type id, else NULL.
 const char *settings_activation_sig_name_for(uint8_t type);
 // An example reference for that programme, for the entry field's placeholder.
@@ -1702,6 +1764,13 @@ void settings_set_qrz_lookup_pass(const char *pass);
 // Narrow getter for net/qrz_coords.c's background task - see the "targeted
 // getters, for code on a small stack" note above settings_get_wifi_static().
 void settings_get_qrz_lookup_creds(char user[40], char pass[40]);
+
+// HamQTH lookup credentials (net/state_lookup.c). NULL or "" clears.
+void settings_set_hamqth_user(const char *user);
+void settings_set_hamqth_pass(const char *pass);
+void settings_get_hamqth_creds(char user[40], char pass[40]);
+// Narrow: the roster's chased State/province groups (ft8_filters_t).
+uint8_t settings_get_roster_sub_groups(void);
 
 // Count of ADIF records already uploaded to eQSL (offset into the log file
 // for the next upload batch). Debounced flush.

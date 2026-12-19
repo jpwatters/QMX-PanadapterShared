@@ -1,7 +1,7 @@
-From f09f05009773ec6e70edf13f098caaa8178f95b9 Mon Sep 17 00:00:00 2001
+From d2c779850c348c5b9177397cb77b991ea215578d Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 15 Nov 2026 08:16:58 -0600
-Subject: [PATCH 44/54] patches: sdio recovery re-applies the other sdio
+Subject: [PATCH 44/55] patches: sdio recovery re-applies the other sdio
  patches with the running PowerShell
 
 Upstream's v2.0.0 apply_esp_hosted_sdio_recovery.ps1 re-runs the other

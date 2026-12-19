@@ -5,6 +5,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 // Approximate country/DXCC-entity centroid for a callsign, by prefix
 // (longest-prefix-match). Ported from the sibling rbn_monitor project's
@@ -33,3 +34,14 @@ const char *geo_coords_iso_for_call(const char *call);
  * codes; before it, a caller wanting a name had to go to dxcc.c and this table
  * could only ever back it up with a 3-letter code. NULL if unknown. */
 const char *geo_coords_name_for_call(const char *call);
+
+/* Same, and *match_len = length of the prefix that matched (0 if none), so
+ * country.c can let the more specific of the two tables win (issue #36). */
+const char *geo_coords_name_for_call_n(const char *call, int *match_len);
+
+/* The ADIF DXCC entity NUMBER for a callsign's prefix (291 = USA, 221 =
+ * Denmark), 0 if no prefix matched. Issue 25 (roster): the worked/confirmed
+ * index is keyed on this number, because a log from LoTW or Wavelog carries
+ * <DXCC:n> and an entity NAME is not a stable key. A cty.dat exact-call row
+ * matches the whole call only (#36). */
+uint16_t geo_coords_dxcc_for_call(const char *call);

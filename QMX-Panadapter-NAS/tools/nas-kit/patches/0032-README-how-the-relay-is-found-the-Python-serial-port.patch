@@ -1,7 +1,7 @@
-From d1a3d996a826729ebc582f0bbbb3a78dce89490c Mon Sep 17 00:00:00 2001
+From 61af6b2c02092ee8b3958230b2935fe3d7b6878d Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 25 Oct 2026 10:00:00 -0500
-Subject: [PATCH 32/54] README: how the relay is found, the Python serial port,
+Subject: [PATCH 32/55] README: how the relay is found, the Python serial port,
  and how TCI connects
 
 A new section on the front page explains discovery (QMXR? / QMXR! on UDP
@@ -18,7 +18,7 @@ Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
  1 file changed, 25 insertions(+)
 
 diff --git a/README.md b/README.md
-index dda0c190..b76b608d 100644
+index 1ad4b425..0ea51ee8 100644
 --- a/README.md
 +++ b/README.md
 @@ -75,6 +75,31 @@ Flash with nothing plugged into the Tab5’s USB-A port, then power it off and o

@@ -1,7 +1,7 @@
-From 29de9fde3f88eba4253a76a00117eb22c1725c48 Mon Sep 17 00:00:00 2001
+From 911d1460bb5ffddd564633e254e5db60cd2aa662 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 4 Oct 2026 14:46:23 +0000
-Subject: [PATCH 02/54] nas-relay: serve QMX serial port 3 to PC software on
+Subject: [PATCH 02/55] nas-relay: serve QMX serial port 3 to PC software on
  TCP 7356
 
 With the QMX set to "USB serial ports" = 3, the relay now serves the

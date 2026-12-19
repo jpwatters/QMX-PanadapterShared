@@ -1,7 +1,7 @@
-From a5ed97b937b565c24369056d2e9a9d9e832da81e Mon Sep 17 00:00:00 2001
+From 9288eac2174b39117097e31c69edef6b50e58eaf Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 25 Oct 2026 17:00:00 -0500
-Subject: [PATCH 39/54] cat: notice when the radio refuses a frequency, and put
+Subject: [PATCH 39/55] cat: notice when the radio refuses a frequency, and put
  the display back
 
 Reported: selecting 60 m on the Tab5 or the web page "sets 40 m or 60 m".
@@ -32,10 +32,10 @@ Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
  1 file changed, 41 insertions(+)
 
 diff --git a/main/cat/cat.c b/main/cat/cat.c
-index 5b94d417..d35c4cc9 100644
+index 8dc9bb43..8f14e4fb 100644
 --- a/main/cat/cat.c
 +++ b/main/cat/cat.c
-@@ -270,6 +270,11 @@ static uint64_t s_wspr_decl_check_us = 0; // last T219 pre-WSPR voltage restore
+@@ -276,6 +276,11 @@ static uint64_t s_wspr_decl_check_us = 0; // last T219 pre-WSPR voltage restore
  #define CAT_POLL_STACK 4096         // internal RAM; high-water logged in poll_task
  
  static uint32_t s_last_freq_hz = 0;
@@ -47,7 +47,7 @@ index 5b94d417..d35c4cc9 100644
  static char s_last_mode_digit = 0;  // Phase 5.10: cached Kenwood mode digit
  
  /* ⭐ T129 (Bryan N0LUF): IS THE RADIO TRANSMITTING, WHOEVER KEYED IT.
-@@ -1475,6 +1480,36 @@ static void process_cat_message(const char *msg, size_t len)
+@@ -1500,6 +1505,36 @@ static void process_cat_message(const char *msg, size_t len)
              }
              freq_hz = freq_hz * 10 + (d - '0');
          }
@@ -84,7 +84,7 @@ index 5b94d417..d35c4cc9 100644
          if (freq_hz != s_last_freq_hz) {
              s_last_freq_hz = freq_hz;
              ESP_LOGI(TAG, "Freq = %lu Hz (%lu.%03lu MHz)",
-@@ -4441,6 +4476,12 @@ static esp_err_t set_frequency_from(uint32_t freq_hz, const void *caller)
+@@ -4570,6 +4605,12 @@ static esp_err_t set_frequency_from(uint32_t freq_hz, const void *caller)
          return err;
      }
      ESP_LOGI(TAG, "Sent: %s (target %lu Hz) from %p", cmd, (unsigned long)freq_hz, caller);

@@ -1,7 +1,7 @@
-From 25f22aa4626d86adc8949ff25e366de68378e247 Mon Sep 17 00:00:00 2001
+From 99d248abad0491afe067fe4a60ca5d023a112532 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 25 Oct 2026 12:00:00 -0500
-Subject: [PATCH 34/54] README: setup picture (QMX+ - USB - Synology DS416j -
+Subject: [PATCH 34/55] README: setup picture (QMX+ - USB - Synology DS416j -
  Ethernet - switch)
 
 Centered above the list of what the shared version adds; the image is
@@ -16,7 +16,7 @@ Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
  create mode 100644 docs/nas/qmx-nas-setup.png
 
 diff --git a/README.md b/README.md
-index c4f8dd24..94ff8247 100644
+index 6e3dbbaa..5ebe2af3 100644
 --- a/README.md
 +++ b/README.md
 @@ -6,6 +6,8 @@ A standalone real-time panadapter — spectrum analyser and waterfall — for th

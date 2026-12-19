@@ -61,7 +61,10 @@ static void update_countdown(void)
                                          s_pending_req.want_even_slot,
                                          s_pending_req.protocol);
     char b[32];
-    snprintf(b, sizeof(b), "Transmits in ~%d s", secs);
+    /* "Next slot in", not "Transmits in": it is a preview of the slot a press
+     * NOW would use, not a countdown to something already armed (#29, Dan
+     * AD8LV). */
+    snprintf(b, sizeof(b), "Next slot in ~%d s", secs);
     lv_label_set_text(s_lbl_countdown, b);
 }
 
@@ -312,7 +315,10 @@ static void modal_build(void)
     lv_obj_align(swatch_tx, LV_ALIGN_TOP_LEFT, 0, 234);
 
     lv_obj_t *lbl_tx_legend = lv_label_create(s_panel);
-    lv_label_set_text(lbl_tx_legend, "Sends this message once, right now.");
+    /* Not "right now": it goes out in the next slot of the right parity,
+     * which the detail line above names - the two lines contradicted each
+     * other (QRP test bench screenshot, 2026-12-01). */
+    lv_label_set_text(lbl_tx_legend, "Sends this message once.");
     lv_obj_set_style_text_color(lbl_tx_legend, lv_color_hex(UI_COLOR_TEXT_SECONDARY), 0);
     lv_obj_set_style_text_font(lbl_tx_legend, &lv_font_montserrat_28, 0);
     lv_obj_align(lbl_tx_legend, LV_ALIGN_TOP_LEFT, 34, 230);
@@ -364,7 +370,12 @@ static void modal_build(void)
     lv_obj_set_style_radius(s_btn_pounce, 8, 0);
     lv_obj_add_event_cb(s_btn_pounce, pounce_btn_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *pounce_lbl = lv_label_create(s_btn_pounce);
-    lv_label_set_text(pounce_lbl, "Auto Pounce");
+    /* "Work station" / "Send once" (#29, Dan AD8LV; operator chose them
+     * 2026-12-01). "Auto Pounce" / "Transmit" read the wrong way round: the
+     * plain-sounding one sent a single message and the other ran the whole
+     * exchange. 158 px and 129 px at montserrat_24 (tools/measure_label.py)
+     * on 220 px and 180 px buttons. */
+    lv_label_set_text(pounce_lbl, "Work station");
     lv_obj_set_style_text_color(pounce_lbl, lv_color_hex(0xffffff), 0);
     lv_obj_set_style_text_font(pounce_lbl, &lv_font_montserrat_24, 0);
     lv_obj_center(pounce_lbl);
@@ -379,7 +390,7 @@ static void modal_build(void)
     lv_obj_set_style_radius(tx_btn, 8, 0);
     lv_obj_add_event_cb(tx_btn, transmit_btn_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *tx_lbl = lv_label_create(tx_btn);
-    lv_label_set_text(tx_lbl, "Transmit");
+    lv_label_set_text(tx_lbl, "Send once");
     lv_obj_set_style_text_color(tx_lbl, lv_color_hex(0xffffff), 0);
     lv_obj_set_style_text_font(tx_lbl, &lv_font_montserrat_24, 0);
     lv_obj_center(tx_lbl);
@@ -414,10 +425,8 @@ void ft8_tx_modal_show(const ft8_tx_request_t *req)
     if (s_pending_req.use_parity) {
         // Both REPLY and parity-locked CQ fire on a specific slot type.
         const char *slot_name = s_pending_req.want_even_slot ? "EVEN" : "ODD";
-        const char *verb      = (s_pending_req.kind == FT8_TX_KIND_REPLY)
-                                ? "reply in" : "fire on";
-        snprintf(detail, sizeof(detail), "Audio %d Hz  -  needs an %s slot to %s",
-                 s_pending_req.audio_freq_hz, slot_name, verb);
+        snprintf(detail, sizeof(detail), "Sends at %d Hz in the next %s slot",
+                 s_pending_req.audio_freq_hz, slot_name);
     } else {
         snprintf(detail, sizeof(detail), "Audio %d Hz  -  fires on the next slot boundary",
                  s_pending_req.audio_freq_hz);
@@ -434,7 +443,7 @@ void ft8_tx_modal_show(const ft8_tx_request_t *req)
             // Generously sized: detail[] is 80, so the suffix must fit alongside
             // a full one (-Wformat-truncation is an error in this build).
             char hd[160];
-            snprintf(hd, sizeof(hd), "%s\nas HOUND - will QSY onto %d Hz, no 73 sent",
+            snprintf(hd, sizeof(hd), "%s\nFox/Hound: your R-report moves to %d Hz, no 73 sent",
                      detail, fox_hz);
             lv_label_set_text(s_lbl_detail, hd);
         } else {

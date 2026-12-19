@@ -298,10 +298,10 @@ static void wspr_self_task(void *arg)
         // Reporter self-spotting, neither of which is gated on "are you
         // transmitting" either.
 
-        qmx_settings_t s;
-        settings_load_all(&s);
-        if (!s.my_callsign[0] || !net_is_up()) continue;
-        fetch_once(s.my_callsign);
+        SETTINGS_ON_HEAP(s);
+        settings_load_all(s);
+        if (!s->my_callsign[0] || !net_is_up()) continue;
+        fetch_once(s->my_callsign);
     }
 }
 

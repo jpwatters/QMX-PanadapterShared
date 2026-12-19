@@ -1,7 +1,7 @@
-From 54b64c497c3f625ba2dc26140037672318e1c867 Mon Sep 17 00:00:00 2001
+From 66ddd16a238e25e5d44b7aa245fe7fc1d413c904 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Thu, 12 Nov 2026 08:15:24 -0600
-Subject: [PATCH 43/54] README: what each upstream release changed for the NAS
+Subject: [PATCH 43/55] README: what each upstream release changed for the NAS
  patches; how the PDF is built
 
 A table under "Keeping up with upstream" lists, for every port from v1.20.5
@@ -15,16 +15,16 @@ the folder.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
 ---
- README.md                            | 26 +++++++++++++++++++++++++-
- docs/nas/keeping-up-with-upstream.md | 23 +++++++++++++++++++++++
- 2 files changed, 48 insertions(+), 1 deletion(-)
+ README.md                            | 29 +++++++++++++++++++++++++++-
+ docs/nas/keeping-up-with-upstream.md | 23 ++++++++++++++++++++++
+ 2 files changed, 51 insertions(+), 1 deletion(-)
  create mode 100644 docs/nas/keeping-up-with-upstream.md
 
 diff --git a/README.md b/README.md
-index d23f544f..1340d67a 100644
+index 97559950..65aade31 100644
 --- a/README.md
 +++ b/README.md
-@@ -8,6 +8,27 @@ A standalone real-time panadapter — spectrum analyser and waterfall — for th
+@@ -8,6 +8,30 @@ A standalone real-time panadapter — spectrum analyser and waterfall — for th
  
  $$\hspace{22em}\color{gray}\small\textsf{(The above version example from Steffen's Repository)}$$
  
@@ -48,20 +48,23 @@ index d23f544f..1340d67a 100644
 +| v2.1.0 (2026-11-22) | No conflicting change, but the patches added on the Mac since v2.0.2 could not be merged by the kit, which had no matching base to merge from | Series rebased onto v2.1.0; the "TX locked" refusals use upstream’s new red alert toast |
 +| v2.1.2 (2026-11-26) | Bits 163-168 (FT8/FT4 band hopping and spectrum height); drawer section 57 (band hopping); the PSK reporter and FT8 key-down checks changed next to NAS lines | Relay setting bit 169; Radio source section 58, Power off 59, Power on 60; both checks keep upstream’s new code and accept Ethernet or Wi-Fi |
 +| v2.2.0 (2026-12-03) | Nothing in the code: the kit could not merge a README patch made on top of another one | Series rebased onto v2.2.0 without conflicts; the kit now rebases by itself when that happens, and checks settings slots and drawer sections |
++| v2.2.1 (2026-12-04) | A new re-call line on the web page’s FT8 controls, where the NAS adds its 10-burst test button | The button sits after Call CQ in the new line |
++| v2.3.0 (2026-12-06) | Upstream’s FT8 roster took settings bits 169-170; two new download tasks (LoTW users, Wavelog confirmations) checked Wi-Fi only | Relay setting bit 171; the new downloads accept Ethernet or Wi-Fi |
++| v2.4.0 (2026-12-18) | Upstream took settings bits 171-172 (CW send speed, keyer restore); the config export, PSK Reporter and WSPR self-spot code changed on the lines the NAS edits; the FT8 controls line on the web page changed again; a new standing patch needs USB CDC driver 2.4.1 or later | Relay setting bit 173; the NAS lines rewritten in upstream’s new style; the 10-burst test button stays after Call CQ; the pinned USB CDC driver moved from 2.4.0 to 2.4.1, the version upstream builds with |
 +
  <p align="center"><img src="docs/nas/qmx-nas-setup.png" alt="QRP Labs QMX+ connected by USB to a Synology DS416j NAS, wired to a Ubiquiti 8-port switch on the LAN; an M5Stack Tab5 joins either by Wi-Fi or by Ethernet through the optional W5500 PoE base on switch port 1" width="600"></p>
  
  Here’s what the QMX+ PanadapterShared adds on top of upstream QMX-Panadapter, with how far each has been tested:
-@@ -20,7 +41,7 @@ Here’s what the QMX+ PanadapterShared adds on top of upstream QMX-Panadapter,
+@@ -20,7 +44,7 @@ Here’s what the QMX+ PanadapterShared adds on top of upstream QMX-Panadapter,
  7. Wired Ethernet through the M5Stack W5500 PoE base, alongside Wi-Fi
  8. An update kit that rebuilds all of this on each new upstream release
  
 -The NAS patches were last ported on 2026-11-15, to upstream v2.0.0 (compile-checked; upstream’s own checks and host tests give the same results as plain v2.0.0; not yet flashed). The last build flashed and marked tested on the Tab5 was v1.23.1-NAS (2026-10-31), including Find NAS with the relay’s discovery fix.
-+The NAS patches were last ported on 2026-12-03, to upstream v2.2.0 (compile-checked; upstream’s own checks and host tests give the same results as plain v2.2.0; not yet flashed). The last build marked tested was v2.0.2-NAS (2026-11-18).
++The NAS patches were last ported on 2026-12-18, to upstream v2.4.0 (compile-checked; upstream’s own checks and host tests give the same results as plain v2.4.0; not yet flashed). The last build marked tested was v2.0.2-NAS (2026-11-18).
  
  **Sharing the radio over the network**
  * Relay on a Synology NAS (tools/nas-relay): runs natively on DSM and owns the QMX/QMX+ over USB. It serves the 48 kHz I/Q stream, CAT control and the radio’s menu port to the Tab5 on TCP 7355. It starts at boot and restarts itself if it stops. Tested on a Synology DS416j.
-@@ -149,6 +170,8 @@ There’s also an older serial mode (`MODE=serial bash install-mac.sh`) that cre
+@@ -149,6 +173,8 @@ There’s also an older serial mode (`MODE=serial bash install-mac.sh`) that cre
  * Version names: builds report themselves as the upstream version plus -NAS, e.g. v1.19.0-NAS.
  
  Initially the kit no longer treats any release as tested, so a first build won’t copy itself to Shared.
@@ -70,7 +73,7 @@ index d23f544f..1340d67a 100644
  ________________________________________________________________________________________________________________________________________________
  
  These commands build a new version whenever Steffen publishes a new upstream release:
-@@ -214,6 +237,7 @@ Mac: qmx_serial_bridge.py --tci  ──  ws://127.0.0.1:40001 (TCI)  ◀──
+@@ -214,6 +240,7 @@ Mac: qmx_serial_bridge.py --tci  ──  ws://127.0.0.1:40001 (TCI)  ◀──
  **Documentation**
  * The project PDF, M5StackTab5QMX+SharedOverNetwork.pdf, is the one document for the network-shared version: architecture, why the data goes through a relay, the Synology and Raspberry Pi relays with their installation, operation and maintenance scripts, the Mac tools, the update kit, the FT8 burst timing comparisons, sources and full code listings. (The user guide PDFs in docs/ are upstream's.)
  * The relay README (tools/nas-relay/README.md): setup, troubleshooting, and the power-off cure for a stuck touch chip.

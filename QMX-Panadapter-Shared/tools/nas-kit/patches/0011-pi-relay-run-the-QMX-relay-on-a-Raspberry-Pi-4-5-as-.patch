@@ -1,7 +1,7 @@
-From 18b1e34523ead45138068732175500e806ebc026 Mon Sep 17 00:00:00 2001
+From a3b02ac87e4c998d8e83d750e909a068be244590 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Thu, 8 Oct 2026 16:43:58 +0000
-Subject: [PATCH 11/54] pi-relay: run the QMX relay on a Raspberry Pi 4/5 as a
+Subject: [PATCH 11/55] pi-relay: run the QMX relay on a Raspberry Pi 4/5 as a
  systemd service
 
 tools/pi-relay installs the same relay (tools/nas-relay/qmx_nas_relay.py,

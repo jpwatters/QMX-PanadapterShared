@@ -7,6 +7,7 @@
 #include "ft8_filter_modal.h"
 #include "js8_text_modal.h"   // the JS8 free-text composer, opened below
 #include "ft8_tone_modal.h"
+#include "ui/ft8_wf.h"
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -50,6 +51,8 @@
 #include "ft8_tx_modal.h"
 #include "identity_config.h"
 #include "adif/adif_log.h"
+#include "adif/award.h"     // roster: DXCC worked/confirmed tag per row (#25)
+#include "adif/subdiv.h"    // roster: State code in the COUNTRY cell (#25 item 1)
 #include "adif_view_modal.h"
 #include "net/webserver_ws.h"  // webserver_ws_set_paused() - pause spectrum stream off Panadapter
 #include "band_hop_picker.h"   // FT8/FT4 band hopping picker, shared with WSPR
@@ -211,6 +214,7 @@ typedef struct {
     int16_t prev_snr_db;
     int8_t  prev_color;          /* -1=unset 0=other 1=CQ/green 2=self/red */
     int8_t  prev_slot_parity;    /* -1=unset 0=odd 1=even */
+    int8_t  prev_aw;             /* -1=unset, else roster_tag_t of the COUNTRY colour */
     /* Band hopping: what this row IS. A separator and an other-band row are
      * shown, never acted on - row_activate_ex() checks this first. */
     int8_t  kind;                /* ROW_STATION / ROW_SEPARATOR / ROW_OTHER_BAND */
@@ -221,6 +225,8 @@ typedef struct {
 #define ROW_OTHER_BAND  2
 
 static lv_obj_t *s_container   = NULL;
+static bool      s_roster_band_mode = false;   /* qs.ft8_filters.roster_band_mode, per repaint */
+static uint8_t   s_roster_sub_groups = 0;      /* qs.ft8_filters.roster_sub_groups, per repaint */
 static lv_obj_t *s_left_pane   = NULL;
 static lv_obj_t *s_right_pane  = NULL;
 
@@ -229,43 +235,9 @@ static lv_obj_t *s_btn_freq     = NULL;  // "Preset: XX.XXX MHz" button (visual 
 static lv_obj_t *s_btn_freq_hit = NULL;  // screen-level click target, see ft8_screen_view_init
 static lv_obj_t *s_lbl_hop_line = NULL;  // 2nd line in s_btn_freq while band hopping
 static void preset_button_paint(uint32_t hz);   /* the one writer of s_btn_freq */
-static lv_obj_t *s_lbl_count    = NULL;
-static lv_obj_t *s_bar_slot     = NULL;  // tiny countdown bar beside s_lbl_count
+static lv_obj_t *s_lbl_counts   = NULL;  // "Last cycle: n  In list: n" - always shown in FT8/FT4
+static int       s_list_count   = 0;     // rows the filters keep, set by rebuild_list()
 
-// Mini live occupancy strip under the slot countdown: the same 50 Hz grid, the
-// same occupancy bitmask and the same colours as the TX tone picker's big strip
-// (palette in ft8_tone_modal.h), shrunk to the left pane's width. It answers
-// "where is the band busy, and where am I in it" at a glance, without opening
-// anything - which is what makes the tone picker's verdict predictable instead
-// of a surprise. Display only: not clickable (the TX tone button right below it
-// is the way in), so a stray finger near the countdown can't open a modal.
-#define MINI_SLOTS_MAX  64
-#define MINI_STRIP_W    288      // full left-pane content width
-// 40, was 26. Operator, 2026-08-08: the two rows "cannot be observed other than
-// with young eyes - the majority of my users are 60+". Rows go 10 -> 17 px and
-// the E/O letters follow (14 -> 20). Everything below in the left pane shifts
-// down by the same 14 px; that real estate is the price, and it was agreed.
-#define MINI_STRIP_H     40
-// TWO rows - EVEN on top, ODD below - ALWAYS both (Roy KI0ER, 2026-08-07). The
-// single strip could only show the operator's own window once something was
-// armed; before that it showed the union ("BOTH"), which on a busy band is
-// nearly all red and useless for planning. Only the operator knows which window
-// they are about to pounce into, so both pictures must be on screen BEFORE the
-// choice. The old EVEN/ODD/BOTH tag is gone - the rows are the label.
-static lv_obj_t *s_mini_strip   = NULL;
-static lv_obj_t *s_mini_cells_e[MINI_SLOTS_MAX];
-static lv_obj_t *s_mini_cells_o[MINI_SLOTS_MAX];
-static uint8_t   s_mini_prev_e[MINI_SLOTS_MAX];
-static uint8_t   s_mini_prev_o[MINI_SLOTS_MAX];
-static int       s_mini_n_slots = 0;
-// "No RX while TX'ing" overlay: one label per row, shown only while that row is
-// grey FOR THE REASON OF OUR OWN TRANSMIT, not at FT8 start or on a dead band
-// (see the gate in mini_paint) - Don WB0LQW asked what the grey strip meant.
-static lv_obj_t *s_mini_note_e  = NULL;
-static lv_obj_t *s_mini_note_o  = NULL;
-static bool      s_mini_note_shown_e = false;
-static bool      s_mini_note_shown_o = false;
-static void mini_paint(void);
 static lv_obj_t *s_btn_cq       = NULL;  // "Call CQ" - short tap TX, long-press edits presets
 static lv_obj_t *s_cq_lbl       = NULL;  // label inside s_btn_cq (shows the active CQ message)
 static lv_obj_t *s_btn_tx_tone  = NULL;  // "TX <n> Hz" button, right of TXCQ; opens the tone picker
@@ -273,6 +245,7 @@ static lv_obj_t *s_lbl_tx_tone  = NULL;
 static lv_obj_t *s_lbl_tx       = NULL;  // TX state indicator: armed/active, tap to cancel/abort
 static lv_obj_t *s_lbl_tx_pswr  = NULL;  // cyan live PWR/SWR line, shown only while ACTIVE (LVGL v9 has no in-label recolor)
 static lv_obj_t *s_btn_override_resend = NULL;  // manual QSO override: re-send current msg
+static lv_obj_t *s_lbl_recall          = NULL;  // pending automatic re-calls (#27.1), tap = cancel all
 static lv_obj_t *s_lbl_resend          = NULL;  // label inside s_btn_override_resend (updated per-state)
 static lv_obj_t *s_btn_override_rr73   = NULL;  // manual QSO override: force RR73
 static lv_obj_t *s_btn_override_73     = NULL;  // manual QSO override: force 73
@@ -287,7 +260,7 @@ static lv_obj_t *s_lbl_pause           = NULL;  // its label - text changes Paus
 // the TX tone button.
 static lv_obj_t *s_btn_parity   = NULL;
 static lv_obj_t *s_lbl_parity   = NULL;
-static lv_obj_t *s_btn_filter   = NULL;  // "Filter" button — opens exclude-prefix modal
+static lv_obj_t *s_btn_filter   = NULL;  // "Options" button (was "Filter") - opens ft8_filter_modal
 static lv_obj_t *s_btn_adif     = NULL;  // "ADIF-log" button - swaps to "Pileup" when ft8_pileup_count() > 0
 /* TXCQ period lives in settings (ft8_cq_parity: -1 any, 0 even, 1 odd), saved
  * across reboot since 2026-11-26. No copy here: the button, the web page and
@@ -329,7 +302,6 @@ static ft8_call_t *table_snapshot(void)
 
 static lv_timer_t *s_t_refresh  = NULL;
 static lv_timer_t *s_t_clock    = NULL;
-static lv_timer_t *s_t_slotbar  = NULL;  // fast tick for smooth countdown bar
 static char         s_my_call[16] = {0};  /* operator callsign uppercased; refreshed by 1 Hz clock timer */
 /* The station we are working, held at the top of the list while the exchange runs
    (Don WB0LQW). Refreshed ONCE per rebuild_list(), immediately before the sort -
@@ -799,7 +771,14 @@ static void row_activate_ex(int idx, bool direct)
     // could hand us a tone inside the Fox's own region, which is the one place a
     // hound must never call from - the Fox is listening there for the hound it
     // already answered, not for new callers. See ft8_hound.h.
-    if (ft8_hound_enabled(ft8_hound_mode()) && ft8_hound_looks_like_fox(match)) {
+    /* The TAP rule, not the detector: with Fox/Hound enabled a tap below the
+     * Fox limit runs the Fox/Hound exchange (ft8_qso_start() and the confirm
+     * dialog decide by tone alone - enabling the mode is the operator's
+     * declaration). The detector became stricter for issue #26.3 (it needs the
+     * Fox's compound message); using it here would call from an ordinary tone
+     * inside the Fox region while ft8_qso_start() ran the hound flow. */
+    if (ft8_hound_enabled(ft8_hound_mode()) &&
+        match->last_freq > 0 && match->last_freq < FT8_HOUND_FOX_MAX_HZ) {
         reply_freq_hz = ft8_hound_pick_tx_tone();
         ESP_LOGI(TAG, "row activate: %s is a Fox - calling from the hound region (%d Hz)",
                  match->call, reply_freq_hz);
@@ -1055,6 +1034,7 @@ static void build_row(int i)
     r->prev_snr_db       = -127;
     r->prev_color        = -1;
     r->prev_slot_parity  = -1;
+    r->prev_aw           = -1;
 }
 
 /* "20m" for a dial, "" outside every band. adif's table says "20M". */
@@ -1082,8 +1062,10 @@ static void separator_row(int i, const char *text)
         lv_label_set_text(r->l_slot, "");
         lv_obj_set_style_bg_opa(r->l_call, LV_OPA_TRANSP, 0);
         lv_obj_set_style_bg_opa(r->l_msg,  LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(r->l_country, LV_OPA_TRANSP, 0);
         lv_obj_set_style_text_color(r->l_msg, lv_color_hex(0x9A9A9A), 0);
         r->prev_color = -1;
+        r->prev_aw = -1;
     }
     set_text_if_changed(r->l_call,    r->prev_call,    sizeof(r->prev_call),    "");
     set_text_if_changed(r->l_msg,     r->prev_msg,     sizeof(r->prev_msg),     text);
@@ -1118,7 +1100,43 @@ static void update_row(int i, const ft8_call_t *src)
      * country_display() also falls back to Uwe's geo_coords table for the ~130
      * entities dxcc.c has never known, so Monaco, Malta, Andorra and the rest
      * stop printing nothing. */
-    const char *country = country_display(src->call, COL_COUNTRY_CHARS);
+    /* State marker (#25 item 1): while the operator chases this station's
+     * State group and its State is known, the cell reads "Country ST" - the
+     * country cut to leave room for the code - and the colour below takes
+     * the State into account. sub_aw is UNKNOWN otherwise. */
+    const uint32_t row_dial = src->dial_hz ? src->dial_hz : cat_get_frequency();
+    int sub = -1;
+    const roster_tag_t sub_aw = (other_band || !s_roster_sub_groups) ? ROSTER_UNKNOWN
+        : award_roster_sub_tag(src->call, src->last_grid, row_dial, s_roster_band_mode,
+                               s_roster_sub_groups, &sub);
+    const char *sub_code = (sub_aw != ROSTER_UNKNOWN && sub >= 0) ? subdiv_code(sub) : "";
+    char sub_country[24];
+    const char *country;
+    if (sub_code[0]) {
+        /* Fit in PIXELS: the character estimate let "Canada ON" clip on the
+         * preview (wide capitals). Shorten the country one character at a
+         * time until the cell holds it; the code itself is never cut. */
+        for (int room = COL_COUNTRY_CHARS - 1 - (int)strlen(sub_code); ; room--) {
+            const char *c = room > 0 ? country_display(src->call, room) : NULL;
+            snprintf(sub_country, sizeof sub_country, "%s%s%s", c ? c : "", c ? " " : "", sub_code);
+            if (!c || lv_text_get_width(sub_country, (uint32_t)strlen(sub_country),
+                                        &lv_font_montserrat_24, 0) <= COL_COUNTRY_W)
+                break;
+        }
+        country = sub_country;
+    } else {
+        country = country_display(src->call, COL_COUNTRY_CHARS);
+    }
+    /* FOX badge (issue #27.3, Dan AD8LV): the Guided hint lives in the shared
+     * status line, which the decoder overwrites every slot, so it flickered
+     * and was gone half the time. The row itself is the persistent place.
+     * Same test as the hint and Automatic mode (ft8_hound_looks_like_fox). */
+    const bool is_fox = ft8_hound_enabled(ft8_hound_mode()) && ft8_hound_looks_like_fox(src);
+    char fox_country[48];
+    if (is_fox) {
+        snprintf(fox_country, sizeof fox_country, "FOX %s", country);
+        country = fox_country;
+    }
     if (!country) country = "--";
 
     int snr = (int)src->last_snr_db;
@@ -1229,6 +1247,37 @@ static void update_row(int i, const ft8_call_t *src)
     set_text_if_changed(r->l_km,      r->prev_km,      sizeof(r->prev_km),      b_km);
     set_text_if_changed(r->l_age,     r->prev_age,     sizeof(r->prev_age),     b_age);
 
+    /* Roster (#25, Dan AD8LV): ONLY the COUNTRY cell carries the DXCC state,
+     * so the CALL/MESSAGE colours above keep their meaning. Magenta fill = new
+     * entity, orange = new on this band (band mode), white = worked, dim grey
+     * = confirmed. UNKNOWN (no entity, OWN index not caught up, or a row from
+     * the band before a hop) keeps the plain secondary colour. The tag comes
+     * from award_roster_tag(), the same function the web list uses. */
+    {
+        const roster_tag_t ent = other_band ? ROSTER_UNKNOWN
+                               : award_roster_tag(src->call, row_dial, s_roster_band_mode);
+        /* With a State: a new entity stays magenta; a new State (entity
+         * already worked) is TEAL fill; otherwise the colour of whichever of
+         * the two is more wanted (award_roster_more_wanted), so a confirmed
+         * country with an unconfirmed State reads white, not grey - the
+         * reason the filter let it through. */
+        const bool new_sub = ent != ROSTER_NEW_ENTITY && sub_aw == ROSTER_NEW_ENTITY;
+        const roster_tag_t aw = award_roster_more_wanted(ent, sub_aw);
+        const int8_t key = new_sub ? 8 : (int8_t)aw;
+        if (key != r->prev_aw) {
+            r->prev_aw = key;
+            lv_color_t tc = (aw == ROSTER_NEW_ENTITY) ? lv_color_white()
+                          : (aw == ROSTER_NEW_BAND)   ? lv_color_hex(0xFFA040)
+                          : (aw == ROSTER_WORKED)     ? lv_color_white()
+                          : (aw == ROSTER_CONFIRMED)  ? lv_color_hex(0x909090)
+                          :                             lv_color_hex(UI_COLOR_TEXT_SECONDARY);
+            lv_obj_set_style_text_color(r->l_country, tc, 0);
+            lv_obj_set_style_bg_color(r->l_country, lv_color_hex(new_sub ? 0x1F8A8A : 0xC040C0), 0);
+            lv_obj_set_style_bg_opa(r->l_country,
+                aw == ROSTER_NEW_ENTITY ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        }
+    }
+
     /* Colour scheme: AMBER=actively working now, RED=own call heard,
        GREY=worked before, GREEN=CQ, WHITE=other */
     {
@@ -1237,6 +1286,8 @@ static void update_row(int i, const ft8_call_t *src)
             col = 4; /* the one station we're mid-exchange with -> amber (highest priority) */
         } else if (s_my_call[0] && strstr(src->last_text, s_my_call)) {
             col = 2; /* own call in message -> red */
+        } else if (is_fox) {
+            col = 7; /* a Fox (Fox/Hound enabled) -> cyan, with "FOX" in COUNTRY */
         } else if (ft8_greylist_skipped_by_hand(src->call) ||
                    (s_greylist_en && ft8_greylist_contains(src->call))) {
             /* violet. The hand-skip arm is ungated on purpose: with
@@ -1267,6 +1318,7 @@ static void update_row(int i, const ft8_call_t *src)
                          : (col == 3) ? lv_color_hex(0x808080)      /* worked: dim grey */
                          : (col == 6) ? lv_color_hex(0x5A5A5A)      /* other band: darker grey */
                          : (col == 5) ? lv_color_hex(0x9070C8)      /* grey-listed: violet */
+                         : (col == 7) ? lv_palette_main(LV_PALETTE_CYAN) /* Fox */
                          : (col == 1) ? lv_palette_main(LV_PALETTE_GREEN)
                          :              lv_color_white();
             lv_obj_set_style_text_color(r->l_call, c, 0);
@@ -1330,42 +1382,58 @@ static void rebuild_list(void)
        is what makes it safe to call from the HTTP task too. */
     ft8_screen_sort_rows(snap, n, s_my_call, s_pin_call);
 
-    qmx_settings_t qs;
-    settings_load_all(&qs);
-    if (s_distance_in_miles != qs.distance_in_miles && s_lbl_hdr_km) {
-        lv_label_set_text(s_lbl_hdr_km, qs.distance_in_miles ? "MI" : "KM");
+    SETTINGS_ON_HEAP(qs);
+    settings_load_all(qs);
+    if (s_distance_in_miles != qs->distance_in_miles && s_lbl_hdr_km) {
+        lv_label_set_text(s_lbl_hdr_km, qs->distance_in_miles ? "MI" : "KM");
     }
-    s_distance_in_miles = qs.distance_in_miles;
+    s_distance_in_miles = qs->distance_in_miles;
 
     // Keep the own-call cache (used for the red own-call row highlight) and
     // grid-derived location live, not just refreshed on FT8 screen entry
     // (ft8_screen_view_show()) - saving the callsign/grid via the CQ modal
     // while already sitting on the FT8 screen never re-triggers show(), so
     // the highlight would otherwise stay dead until a mode bounce.
-    if (qs.my_callsign[0]) {
+    if (qs->my_callsign[0]) {
         size_t ci;
-        for (ci = 0; ci < sizeof(s_my_call) - 1 && qs.my_callsign[ci]; ci++)
-            s_my_call[ci] = (qs.my_callsign[ci] >= 'a' && qs.my_callsign[ci] <= 'z')
-                           ? (char)(qs.my_callsign[ci] - 32) : qs.my_callsign[ci];
+        for (ci = 0; ci < sizeof(s_my_call) - 1 && qs->my_callsign[ci]; ci++)
+            s_my_call[ci] = (qs->my_callsign[ci] >= 'a' && qs->my_callsign[ci] <= 'z')
+                           ? (char)(qs->my_callsign[ci] - 32) : qs->my_callsign[ci];
         s_my_call[ci] = 0;
     }
     s_user_loc_valid = false;
-    if (qs.my_grid[0]) {
-        s_user_loc_valid = maidenhead_to_latlon(qs.my_grid, &s_user_lat, &s_user_lon);
+    if (qs->my_grid[0]) {
+        s_user_loc_valid = maidenhead_to_latlon(qs->my_grid, &s_user_lat, &s_user_lon);
     }
 
     // While we're running our own CQ, hide other stations' CQ rows so replies
     // addressed to us aren't buried under unrelated CQ traffic. The "exclude
     // plain CQ" filter applies the same hide unconditionally.
-    bool hide_cq = (ft8_qso_cq_filter_active() && !qs.ft8_filters.cq_show_others)
-                   || qs.ft8_filters.excl_plain_cq;
+    bool hide_cq = (ft8_qso_cq_filter_active() && !qs->ft8_filters.cq_show_others)
+                   || qs->ft8_filters.excl_plain_cq;
 
     // Hide worked-before stations outright, when the operator asks for it
     // (Randy N4OPI). Per row, by the band the row was HEARD on (dial_hz):
     // since band hopping keeps rows across a hop, one repaint can hold two
     // bands. hide_wb_freq is the fallback for a row with no dial.
-    bool     hide_wb      = qs.ft8_filters.hide_worked_before;
+    bool     hide_wb      = qs->ft8_filters.hide_worked_before;
     uint32_t hide_wb_freq = hide_wb ? cat_get_frequency() : 0;
+
+    // Roster (#25): one bounded catch-up of the DXCC index per repaint, never
+    // one per row. Then "Only wanted entities" hides by the same tag that
+    // colours the COUNTRY cell.
+    award_tick(2000);
+    s_roster_band_mode = qs->ft8_filters.roster_band_mode != 0;
+    s_roster_sub_groups = qs->ft8_filters.roster_sub_groups;
+    const roster_filter_t rf = {
+        .only_wanted = qs->ft8_filters.roster_only_wanted,
+        .wanted      = qs->ft8_filters.roster_wanted,
+        .band_mode   = s_roster_band_mode,
+        .new_calls   = qs->ft8_filters.roster_new_calls,
+        .lotw_only   = qs->ft8_filters.roster_lotw_only,
+        .sub_groups  = qs->ft8_filters.roster_sub_groups,
+    };
+    uint32_t wanted_freq  = (rf.only_wanted || rf.lotw_only) ? cat_get_frequency() : 0;
 
     // Also hide stations whose last decode landed on OUR TX parity while the
     // CQ run is active: we transmit over every slot we could hear them in, so
@@ -1388,9 +1456,9 @@ static void rebuild_list(void)
     ft8_qso_get_working_target(s_qso_active_target, sizeof(s_qso_active_target));
 
     {
-        qmx_settings_t gq;
-        settings_load_all(&gq);
-        s_greylist_en = gq.greylist_en;
+        SETTINGS_ON_HEAP(gq);
+        settings_load_all(gq);
+        s_greylist_en = gq->greylist_en;
     }
 
     int row = 0;
@@ -1428,6 +1496,7 @@ static void rebuild_list(void)
          * filter did not use it. A message addressed to us can never be an
          * answer to "who is worth looking at". */
         const bool mentions_me = s_my_call[0] && strstr(snap[i].last_text, s_my_call);
+        const bool js8_list = js8_mode_now();
         if (!is_partner && !mentions_me) {
             if (hide_cq && strncmp(snap[i].last_text, "CQ ", 3) == 0) continue;
             /* Worked before on THIS band, and the operator asked for them to
@@ -1437,16 +1506,28 @@ static void rebuild_list(void)
              * operator who leaves this off still sees. */
             if (hide_wb && adif_log_contains_call_on_band(snap[i].call,
                                snap[i].dial_hz ? snap[i].dial_hz : hide_wb_freq)) continue;
+            /* Roster (#25): the same award_roster_shown() the web list calls.
+             * ⛔ NOT in JS8 (operator 2026-12-06). The filters live in the
+             * shared qs.ft8_filters, so an FT8 hunting setup (CQ only, Only
+             * wanted, LoTW, New calls, States) emptied the JS8 Stations table:
+             * JS8 stations rarely send "CQ", and the list is people to talk
+             * to, not entities to chase. The COUNTRY tag and worked-before
+             * stay. The web list (/api/decodes) makes the same exemption. */
+            if (!js8_list && !award_roster_shown(snap[i].call, snap[i].last_grid,
+                    snap[i].dial_hz ? snap[i].dial_hz : wanted_freq, &rf)) continue;
             if (cq_hide_our_parity) {
                 // Same nearest-slot parity rounding as the per-row E/O indicator.
                 int64_t sidx = ((int64_t)snap[i].last_utc * 1000 + cq_per_ms / 2) / cq_per_ms;
                 if (((sidx % 2) == 0) == cq_tx_even) continue;
             }
-            if (qs.ft8_filters.incl_cq_only && strncmp(snap[i].last_text, "CQ ", 3) != 0) continue;
-            if (!ft8_filter_match(snap[i].last_text, &qs.ft8_filters)) continue;
+            if (!js8_list && qs->ft8_filters.incl_cq_only &&
+                !award_roster_calling(snap[i].last_text, qs->ft8_filters.roster_rr73_cq)) continue;
+            if (!ft8_filter_match(snap[i].last_text, &qs->ft8_filters)) continue;
         }
         keep[i] = true;
     }
+    s_list_count = 0;
+    for (int i = 0; i < n; i++) if (keep[i]) s_list_count++;
 
     /* The current band first, in the shared order. */
     bool cur[FT8_CALL_TABLE_SIZE];
@@ -1497,43 +1578,6 @@ static void t_refresh_cb(lv_timer_t *t)
     if (s_in_selection_mode) return;
     s_refresh_pending = false;
     rebuild_list();
-}
-
-// Smoothly drive the slot countdown bar. Runs fast (~50 ms) and uses
-// sub-second time so the bar glides to 0 instead of snapping per second.
-// Period is read each tick from ft8_op_mode_slot_ms() (15000 FT8 / 7500 FT4)
-// so this never drifts out of sync with the slot engine's actual period -
-// the bar's range (lv_bar_set_range) is kept in step alongside it below.
-// Also owns the bar colour: red while a TX burst is ACTIVE, otherwise the
-// EVEN/ODD slot colour, computed on the ACTIVE protocol's grid (7.5 s FT4 /
-// 15 s FT8) so it matches the slot engine and TX parity.
-static void t_slotbar_cb(lv_timer_t *t)
-{
-    (void)t;
-    if (!s_bar_slot) return;
-    if (!s_container || lv_obj_has_flag(s_container, LV_OBJ_FLAG_HIDDEN)) return;
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    int period_ms = ft8_op_mode_slot_ms();
-    lv_bar_set_range(s_bar_slot, 0, period_ms);
-    int64_t now_ms = (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
-    int slot_ms = (int)(now_ms % period_ms);
-    int remain_ms = period_ms - slot_ms;
-    if (remain_ms < 0) remain_ms = 0;
-    lv_bar_set_value(s_bar_slot, remain_ms, LV_ANIM_OFF);
-
-    lv_color_t col;
-    if (ft8_tx_get_status(NULL, 0, NULL) == FT8_TX_ACTIVE) {
-        col = lv_palette_main(LV_PALETTE_RED);
-    } else {
-        // Slot parity (EVEN/ODD) on the ACTIVE protocol's grid (7.5 s FT4 /
-        // 15 s FT8) - must match the slot engine and TX parity (ft8_tx also
-        // uses ft8_op_mode_slot_ms), or the colour flips every OTHER FT4 slot
-        // (the "E E O O" bug the countdown showed).
-        bool is_even = ((now_ms / period_ms) % 2) == 0;
-        col = is_even ? lv_color_hex(UI_COLOR_PRIMARY_BORDER) : lv_color_hex(0xE09040);
-    }
-    lv_obj_set_style_bg_color(s_bar_slot, col, LV_PART_INDICATOR);
 }
 
 static void start_cq_run(bool interactive);          // defined below
@@ -2028,7 +2072,11 @@ static void web_reply_drain(void)
      * back, it is an "auto": false field on the reply command, not a rework. */
     if (req.kind != FT8_TX_KIND_73) {
         if (ft8_qso_start(&req, err, sizeof(err))) {
-            web_result_set("Working %s (auto QSO)", call);
+            /* Say Hound when it is one (#29 item 9, Dan AD8LV): the browser
+             * has no confirm dialog to announce it, and the Fox/Hound rules
+             * change where the R-report goes and drop the 73. */
+            web_result_set("Working %s (auto QSO%s)", call,
+                           ft8_qso_is_hound_active() ? ", as Hound" : "");
             ESP_LOGI(TAG, "web reply: auto QSO with %s (%s)", call,
                      is_fresh_grid ? "answered their CQ" : "they called us");
         } else {
@@ -2056,9 +2104,43 @@ static void web_reply_drain(void)
 static uint32_t s_respawn_next_ms = 0;
 static int      s_respawn_tries   = 0;
 
+/* Pending automatic re-calls (issue #27.1, Dan AD8LV). The radio can key for
+ * these minutes after the last tap, so the glass must say so. Shown in the
+ * override row's place: that row is only up during an exchange, and a
+ * re-call only fires while the machine is idle or calling CQ. */
+static void recall_cancel_tap_cb(lv_event_t *e)
+{
+    (void)e;
+    int n = ft8_qso_recall_cancel(NULL);
+    ESP_LOGI(TAG, "recall line tapped: %d pending re-call(s) cancelled", n);
+    if (s_lbl_recall) lv_obj_add_flag(s_lbl_recall, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void recall_line_sync(void)
+{
+    if (!s_lbl_recall) return;
+    ft8_qso_recall_t rc[4];
+    int n = ft8_qso_recall_list(rc, 4);
+    bool ovr_up = s_btn_override_resend &&
+                  !lv_obj_has_flag(s_btn_override_resend, LV_OBJ_FLAG_HIDDEN);
+    if (n <= 0 || ovr_up) {
+        if (!lv_obj_has_flag(s_lbl_recall, LV_OBJ_FLAG_HIDDEN))
+            lv_obj_add_flag(s_lbl_recall, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    char b[160];
+    int w = snprintf(b, sizeof b, "Re-call if free - tap to cancel\n");
+    for (int i = 0; i < n && w > 0 && w < (int)sizeof b; i++)
+        w += snprintf(b + w, sizeof b - (size_t)w, "%s%s %d:%02d", i ? "  " : "",
+                      rc[i].call, rc[i].secs_left / 60, rc[i].secs_left % 60);
+    if (strcmp(lv_label_get_text(s_lbl_recall), b) != 0) lv_label_set_text(s_lbl_recall, b);
+    lv_obj_clear_flag(s_lbl_recall, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void t_clock_cb(lv_timer_t *t)
 {
     (void)t;
+    recall_line_sync();
 
     /* The conversation ages every second (the AGE column) and gains a row
      * every slot, so 1 Hz is the right cadence - the 500 ms list refresh is
@@ -2352,6 +2434,7 @@ static void t_clock_cb(lv_timer_t *t)
             // this, Cancel would clear the QSO and the row would stay up on
             // the watch that Cancel is supposed to have ended.
             ft8_qso_final_watch_clear();
+            ft8_qso_resume_forget_all();    // or a re-call keys again (Randy, 12-03)
             // No confirmation text - operator, 2026-09-05: "do not show
             // anything - just go back to the initial view". Every other
             // override outcome is worth reading (Armed/Busy/refused); Cancel
@@ -2496,32 +2579,16 @@ static void t_clock_cb(lv_timer_t *t)
         s_respawn_next_ms = 0;
     }
 
-    if (s_lbl_count) {
-        // FT4's 7.5 s period isn't a whole number of seconds, so derive the
-        // countdown from the millisecond remainder (same math as the fast bar
-        // in t_slotbar_cb) rather than naively truncating period_ms/1000 -
-        // that would lose the half-second and drift the displayed number off
-        // the true grid over time. Rounded up to the nearest second for
-        // display. Parity is on the active protocol's grid (see t_slotbar_cb).
-        struct timeval tv_now;
-        gettimeofday(&tv_now, NULL);
-        int period_ms = ft8_op_mode_slot_ms();
-        int64_t now_ms = (int64_t)tv_now.tv_sec * 1000 + tv_now.tv_usec / 1000;
-        int remain_ms = period_ms - (int)(now_ms % period_ms);
-        int remain = (remain_ms + 999) / 1000;
-        if (remain < 0) remain = 0;          // clamp: bounds the snprintf width below
-        if (remain > 15) remain = 15;
-        bool is_even = ((now_ms / period_ms) % 2) == 0;
-        char b[16];
-        snprintf(b, sizeof(b), "%s  %d s", is_even ? "EVEN" : "ODD", remain);
-        lv_label_set_text(s_lbl_count, b);
-        // Steel blue for EVEN, warm orange for ODD - neither conflicts with the
-        // TX-armed amber (0xFFA040) or any other colour already in this view.
-        lv_color_t slot_color = is_even ? lv_color_hex(UI_COLOR_PRIMARY_BORDER) : lv_color_hex(0xE09040);
-        lv_obj_set_style_text_color(s_lbl_count, slot_color, 0);
-        // The bar's value AND colour are owned by t_slotbar_cb (fast tick) so
-        // it glides smoothly and can show TX-red without this 1 Hz tick fighting it.
+    if (s_lbl_counts) {
+        char last[12] = "--";
+        const int lp = ft8_screen_get_last_period();
+        if (lp >= 0) snprintf(last, sizeof last, "%d", lp);
+        /* No "(90 s)" here: the pane is 288 px and there is no room for a
+         * second line above the RR73 row. The web UI shows the age. */
+        lv_label_set_text_fmt(s_lbl_counts, "Last cycle: %s   In list: %d",
+                              last, s_list_count);
     }
+
     /* #302: the SAME grouped form as the top bar and the preset list.
        This used to print "14.074 MHz", where the dot is a decimal point
        and so is correct in either convention - which meant it did not
@@ -2573,7 +2640,6 @@ static void t_clock_cb(lv_timer_t *t)
     // from, so the strip and the button can never show different pictures.
     // Reached only when the FT8 view is visible (guard at the top of this
     // callback), so the panadapter never pays for the occupancy snapshot.
-    mini_paint();
 
     // Status / TX / QSO indicator — always visible.
     // Priority: ACTIVE (red) > ARMED (amber) > QSO state (cyan) > ft8_status (dim white).
@@ -2666,10 +2732,10 @@ static void t_clock_cb(lv_timer_t *t)
         char cq_line[24] = "";
         int  cq_sent = ft8_qso_get_cq_calls_sent();
         if (cq_sent >= 0 && tx_st != FT8_TX_IDLE) {
-            qmx_settings_t cqs;
-            settings_load_all(&cqs);
-            if (cqs.cq_max_calls > 0)
-                snprintf(cq_line, sizeof(cq_line), "\ncall %d of %d", cq_sent + 1, cqs.cq_max_calls);
+            SETTINGS_ON_HEAP(cqs);
+            settings_load_all(cqs);
+            if (cqs->cq_max_calls > 0)
+                snprintf(cq_line, sizeof(cq_line), "\ncall %d of %d", cq_sent + 1, cqs->cq_max_calls);
             else
                 snprintf(cq_line, sizeof(cq_line), "\ncall %d", cq_sent + 1);
         }
@@ -2979,109 +3045,6 @@ static void t_clock_cb(lv_timer_t *t)
     // (not re-decoded within FT8_ROW_STALE_SEC) leave the view even when the
     // band is quiet and no fresh decode is triggering a refresh on its own.
     s_refresh_pending = true;
-}
-
-// Repaint the mini occupancy strip. Called once a second from t_clock_cb.
-//
-// Only cells whose colour CLASS changed are touched: an lv_obj_set_style call
-// invalidates the object, and 52 unconditional invalidations per second in the
-// pane that shares core 0 with the decode pipeline is a cost worth not paying
-// for a picture that changes at most once per slot.
-enum { MINI_C_NONE = 0, MINI_C_UNKNOWN, MINI_C_FREE, MINI_C_BUSY, MINI_C_MINE, MINI_C_PARTNER };
-
-static void mini_paint(void)
-{
-    if (!s_mini_strip || s_mini_n_slots <= 0) return;
-
-    int n_slots = 0, n_stations = 0;
-    uint64_t occ_e = 0, occ_o = 0;
-    ft8_tx_get_tone_occupancy_split(&occ_e, &occ_o, &n_slots, &n_stations);
-    if (n_slots > s_mini_n_slots) n_slots = s_mini_n_slots;
-
-    // Our own tone: live value while running, otherwise the preference - the
-    // same expression the TX tone button shows, so button and strip agree.
-    int mine = ft8_qso_get_tx_tone_hz();
-    if (mine <= 0) mine = ft8_tx_get_tone_hz();
-    if (mine <= 0) mine = ft8_tx_get_tone_pref_hz();
-    int mine_slot = (mine > 0)
-        ? (mine - FT8_TX_TONE_MIN_HZ) / FT8_TX_TONE_STEP_HZ : -1;
-
-    int partner_hz = 0, partner_slot = -1;
-    if (ft8_qso_get_priority_freq(&partner_hz) && partner_hz > 0)
-        partner_slot = (partner_hz - FT8_TX_TONE_MIN_HZ) / FT8_TX_TONE_STEP_HZ;
-
-    // Which ROW carries our white marker: our TX window when it is knowable,
-    // both rows when it is not (nothing armed, TXCQ ANY) - the tone is the same
-    // either way, only the window is undecided. The partner, when there is one,
-    // transmits in the OPPOSITE window to ours by construction.
-    bool our_even = false;
-    bool parity_known = ft8_tx_get_parity_lock(&our_even);
-
-    // A window we did not LISTEN to has no picture, and must not be painted as
-    // though every tone in it were free - which is what happened while
-    // transmitting, since our own window decodes nothing and every cell fell
-    // through to FREE. Roy KI0ER: "it turns the strip all green", and green is
-    // the one reading that will send you onto an occupied frequency.
-    //
-    // Stale = we have not received that window for STALE_WINDOWS of its own
-    // occurrences. A given parity comes round every SECOND slot, hence the x2:
-    // with FT8's 15 s slots this is 2 x 30 s = 60 s. One missed or aborted
-    // capture therefore does not flicker the strip, while a run of transmit
-    // cycles greys it within about four slots - close to the "about 3 cycles"
-    // Roy KI0ER described it going stale after.
-    //
-    // Grey is his own preferred option, and it matches the not-heard-yet state
-    // at FT8 start rather than inventing a third colour for "probably still
-    // true".
-    const int STALE_WINDOWS = 2;
-    int64_t now_utc = (int64_t)time(NULL);
-    int slot_s = ft8_op_mode_slot_ms() / 1000;
-    if (slot_s <= 0) slot_s = 15;
-
-    for (int row = 0; row < 2; row++) {
-        bool row_even        = (row == 0);
-        lv_obj_t **cells     = row_even ? s_mini_cells_e : s_mini_cells_o;
-        uint8_t   *prev      = row_even ? s_mini_prev_e  : s_mini_prev_o;
-        uint64_t   occ       = row_even ? occ_e : occ_o;
-        bool mine_here    = !parity_known || (row_even == our_even);
-        bool partner_here = parity_known && (row_even != our_even) && partner_slot >= 0;
-
-        int64_t last_rx = ft8_last_rx_utc_for_parity(row_even);
-        bool row_stale  = (last_rx <= 0) ||
-                          ((now_utc - last_rx) > (int64_t)STALE_WINDOWS * slot_s * 2);
-
-        // "No RX while TX'ing" note: only when THIS row is the window we are
-        // actually using (parity locked AND it matches, not the "could be
-        // either" case mine_here also covers) and a QSO or TX is genuinely
-        // running - never at FT8 start or on a dead band, where row_stale is
-        // true for an unrelated reason (Don WB0LQW asked what the grey meant).
-        bool our_tx_window = parity_known && (row_even == our_even);
-        bool qso_or_tx_active = (ft8_qso_get_state() != FT8_QSO_IDLE) ||
-                                (ft8_tx_get_status(NULL, 0, NULL) != FT8_TX_IDLE);
-        bool show_tx_note = row_stale && our_tx_window && qso_or_tx_active &&
-                             n_stations > 0;
-        lv_obj_t *notebox = row_even ? s_mini_note_e : s_mini_note_o;
-        bool     *shown   = row_even ? &s_mini_note_shown_e : &s_mini_note_shown_o;
-        if (notebox && show_tx_note != *shown) {
-            if (show_tx_note) lv_obj_clear_flag(notebox, LV_OBJ_FLAG_HIDDEN);
-            else              lv_obj_add_flag(notebox, LV_OBJ_FLAG_HIDDEN);
-            *shown = show_tx_note;
-        }
-
-        for (int i = 0; i < n_slots; i++) {
-            if (!cells[i]) continue;
-            uint8_t cls;
-            uint32_t col;
-            if (mine_here && i == mine_slot)         { cls = MINI_C_MINE;    col = FT8_TONE_COL_PICK; }
-            else if (partner_here && i == partner_slot) { cls = MINI_C_PARTNER; col = FT8_TONE_COL_PARTNER; }
-            else if (n_stations == 0 || row_stale)   { cls = MINI_C_UNKNOWN; col = FT8_TONE_COL_UNKNOWN; }
-            else if ((occ >> i) & 1ULL)              { cls = MINI_C_BUSY;    col = FT8_TONE_COL_BUSY; }
-            else                                     { cls = MINI_C_FREE;    col = FT8_TONE_COL_FREE; }
-            if (cls == prev[i]) continue;
-            prev[i] = cls;
-            lv_obj_set_style_bg_color(cells[i], lv_color_hex(col), 0);
-        }
-    }
 }
 
 // Sync the parity button's label and fill to the ft8_cq_parity setting. The two locked
@@ -3425,6 +3388,32 @@ void ft8_screen_view_refresh_preset(void)
  * Hopping (two or more of the radio's bands ticked): the band name replaces
  * "Preset:", like the WSPR page's dial button, and a second, smaller line
  * says where it goes next or why it is not hopping now. */
+static band_hop_btns_t s_hop_btns;
+
+static void hop_hold_cb(lv_event_t *e)
+{
+    (void)e;
+    ft8_hop_state_t hs;
+    ft8_hop_get_state(&hs);
+    ft8_hop_set_hold(!hs.held);
+    preset_button_paint(cat_get_frequency());
+}
+
+static void hop_next_cb(lv_event_t *e)
+{
+    (void)e;
+    ft8_hop_request_next();
+    preset_button_paint(cat_get_frequency());
+}
+
+/* The list's height with the strip taken off while it shows. JS8 lays its own
+ * panes out in js8_tabs_apply() and never hops. */
+static int hop_strip_px(void)
+{
+    return (s_hop_btns.hold && !lv_obj_has_flag(s_hop_btns.hold, LV_OBJ_FLAG_HIDDEN))
+           ? BAND_HOP_STRIP_H : 0;
+}
+
 static void preset_button_paint(uint32_t hz)
 {
     if (!s_btn_freq || !hz) return;
@@ -3433,6 +3422,12 @@ static void preset_button_paint(uint32_t hz)
 
     ft8_hop_state_t hs;
     ft8_hop_get_state(&hs);
+
+    const ft8_op_mode_t om = ft8_op_mode_get();
+    const bool js8 = om != FT8_OP_MODE_FT8 && om != FT8_OP_MODE_FT4;
+    if (band_hop_btns_paint(&s_hop_btns, hs.hopping && !js8, hs.held, hs.next_pending)
+        && s_list && !js8)
+        lv_obj_set_height(s_list, MID_H - 30 - hop_strip_px());
 
     char fs[20], b[48];
     format_freq_hz(hz, g_freq_style, fs, sizeof(fs));
@@ -3467,6 +3462,12 @@ static void preset_button_paint(uint32_t hz)
     if (hs.blocked) {
         snprintf(h, sizeof h, "Hop paused: %s", hs.blocked);
         c = lv_color_hex(0xFFA040);                 /* amber: the TX-armed colour family */
+    } else if (hs.next_pending && hs.next_band[0]) {
+        snprintf(h, sizeof h, "Hop: to %sm at next slot", hs.next_band);
+        c = lv_color_hex(0xA0E0A0);
+    } else if (hs.held) {
+        snprintf(h, sizeof h, "Hop held on this band");
+        c = lv_color_hex(0xFFA040);
     } else if (hs.next_band[0] && hs.secs_to_hop >= 0) {
         if (hs.cq_period >= 0 && ft8_qso_get_state() == FT8_QSO_CQ)
             snprintf(h, sizeof h, "Next %sm in %d:%02d, CQ %s"   /* 272 px at 18 pt: kept short */, hs.next_band,
@@ -3527,11 +3528,13 @@ static void tx_indicator_tap_cb(lv_event_t *e)
         ESP_LOGI(TAG, "TX indicator tapped ACTIVE — requesting abort");
         ft8_robot_stand_down("you cancelled a transmission");
         ft8_qso_abort();          // also aborts the auto-pounce QSO if one is running
+        ft8_qso_resume_forget_all();
         ft8_tx_request_abort();
     } else if (tx_st == FT8_TX_ARMED) {
         ESP_LOGI(TAG, "TX indicator tapped ARMED — disarming");
         ft8_robot_stand_down("you cancelled a transmission");
         ft8_qso_abort();
+        ft8_qso_resume_forget_all();
         ft8_tx_disarm();
     } else if (qso_st == FT8_QSO_TIMEOUT) {
         ESP_LOGI(TAG, "QSO timeout indicator tapped — clearing");
@@ -3802,7 +3805,9 @@ static void submode_pick_cb(lv_event_t *e)
 static void submode_popup_open(lv_event_t *e)
 {
     (void)e;
-    if (ft8_op_mode_get() != FT8_OP_MODE_JS8) return;   /* JS8 only */
+    /* FT8 and FT4: the title opens the mode board. JS8: the title is the
+     * submode control, so it opens the submode list. */
+    if (ft8_op_mode_get() != FT8_OP_MODE_JS8) { ui_left_drawer_open(); return; }
     submode_popup_close();
 
     const int n = js8_submode_count();
@@ -3865,7 +3870,7 @@ static void mode_label_repaint(void)        /* LVGL task only */
      * when the mode changes under it would offer to set a submode that no
      * longer applies. */
     if (s_lbl_mode_hit) {
-        if (s_active && now == FT8_OP_MODE_JS8) {
+        if (s_active) {
             lv_obj_clear_flag(s_lbl_mode_hit, LV_OBJ_FLAG_HIDDEN);
             lv_obj_move_foreground(s_lbl_mode_hit);
         } else {
@@ -4720,14 +4725,14 @@ static bool js8_send_grid(char *out, size_t out_len)
     js8_target_get(call, sizeof(call));
     if (!call[0]) { snprintf(out, out_len, "Tap a station first"); return false; }
 
-    qmx_settings_t cfg;
-    settings_load_all(&cfg);
-    if (!cfg.my_callsign[0] || !cfg.my_grid[0]) {
+    SETTINGS_ON_HEAP(cfg);
+    settings_load_all(cfg);
+    if (!cfg->my_callsign[0] || !cfg->my_grid[0]) {
         snprintf(out, out_len, "Set your callsign and grid first");
         return false;
     }
     char msg[64];
-    snprintf(msg, sizeof(msg), "%s %s %.4s", call, cfg.my_callsign, cfg.my_grid);
+    snprintf(msg, sizeof(msg), "%s %s %.4s", call, cfg->my_callsign, cfg->my_grid);
 
     char err[64];
     if (!js8_ftx_start(msg, 0, err, sizeof(err))) {
@@ -4828,9 +4833,9 @@ static void js8_grid_btn_cb(lv_event_t *e)
     if (!js8_send_grid(msg, sizeof(msg))) {
         /* The one refusal with somewhere to go: no callsign or grid set yet
          * means the identity modal, the same as a failed manual reply. */
-        qmx_settings_t cfg;
-        settings_load_all(&cfg);
-        if (!cfg.my_callsign[0] || !cfg.my_grid[0]) {
+        SETTINGS_ON_HEAP(cfg);
+        settings_load_all(cfg);
+        if (!cfg->my_callsign[0] || !cfg->my_grid[0]) {
             ui_toast(msg);
             identity_config_modal_show();
             return;
@@ -4923,7 +4928,12 @@ static void js8_tabs_apply(void)
      *
      * The button moved to the TXCQ parity cell instead (see its creation), so
      * 393 is clear in JS8 too and the status line keeps its whole slot. */
-    if (s_lbl_tx) lv_obj_set_pos(s_lbl_tx, 0, 393);
+    /* In FT8/FT4 the two counts own the 393 line and the status sits below. */
+    if (s_lbl_tx) lv_obj_set_pos(s_lbl_tx, 0, js8 ? 393 : 421);
+    if (s_lbl_counts) {
+        if (js8) lv_obj_add_flag(s_lbl_counts, LV_OBJ_FLAG_HIDDEN);
+        else     lv_obj_clear_flag(s_lbl_counts, LV_OBJ_FLAG_HIDDEN);
+    }
 
     if (s_tabbar) {
         if (js8) lv_obj_clear_flag(s_tabbar, LV_OBJ_FLAG_HIDDEN);
@@ -4941,7 +4951,7 @@ static void js8_tabs_apply(void)
     if (s_list) {
         lv_obj_set_pos(s_list, 0, top + 30);
         lv_obj_set_size(s_list, RIGHT_W,
-                        js8 ? (JS8_STN_H - 30) : (MID_H - top - 30));
+                        js8 ? (JS8_STN_H - 30) : (MID_H - top - 30 - hop_strip_px()));
     }
     if (s_conv_pane) {
         if (js8) lv_obj_clear_flag(s_conv_pane, LV_OBJ_FLAG_HIDDEN);
@@ -5348,116 +5358,10 @@ void ft8_screen_view_init(lv_obj_t *parent)
 
     // UTC clock removed — it's in the center bottom bar already
 
-    s_lbl_count = lv_label_create(s_left_pane);
-    lv_label_set_text(s_lbl_count, "Slot: -- s");
-    lv_obj_set_style_text_color(s_lbl_count, lv_color_hex(UI_COLOR_TEXT_SECONDARY), 0);
-    lv_obj_set_style_text_font(s_lbl_count, &lv_font_montserrat_24, 0);
-    lv_obj_set_pos(s_lbl_count, 0, 120);  // #2: 50% less space under Preset label
-
-    // Tiny countdown bar to the right of "EVEN/ODD  N s", counting down
-    // from full (start of slot) to empty (end of slot). Range is in ms so the
-    // fast t_slotbar_cb tick can glide it smoothly; colour set in t_clock_cb.
-    s_bar_slot = lv_bar_create(s_left_pane);
-    lv_obj_set_size(s_bar_slot, 140, 8);
-    lv_obj_set_pos(s_bar_slot, 140, 131);
-    lv_obj_set_style_radius(s_bar_slot, 2, 0);
-    lv_obj_set_style_bg_color(s_bar_slot, lv_color_hex(0x303044), 0);
-    lv_obj_set_style_border_width(s_bar_slot, 0, 0);
-    lv_bar_set_range(s_bar_slot, 0, 15000);
-    lv_bar_set_value(s_bar_slot, 15000, LV_ANIM_OFF);
-
-    // Mini occupancy strip, directly under the slot countdown (see the
-    // s_mini_strip declaration for why it's here). 52 cells across the full
-    // 288 px pane width works out at 5-6 px each: too fine to touch, which is
-    // fine - it's a picture, and the tone picker below is where you act on it.
-    // Cell edges are computed by proportion (i*W/N) rather than a fixed width,
-    // so the row fills the pane exactly with no ragged right end.
-    {
-        const int n_max = (FT8_TX_TONE_MAX_HZ - FT8_TX_TONE_MIN_HZ) / FT8_TX_TONE_STEP_HZ;
-        s_mini_n_slots = (n_max > MINI_SLOTS_MAX) ? MINI_SLOTS_MAX : n_max;
-
-        s_mini_strip = lv_obj_create(s_left_pane);
-        lv_obj_set_size(s_mini_strip, MINI_STRIP_W, MINI_STRIP_H);
-        lv_obj_set_pos(s_mini_strip, 0, 149);   // 5 px clear of the countdown bar above
-        lv_obj_set_style_bg_color(s_mini_strip, lv_color_hex(0x11141a), 0);
-        lv_obj_set_style_bg_opa(s_mini_strip, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(s_mini_strip, lv_color_hex(0x555555), 0);
-        lv_obj_set_style_border_width(s_mini_strip, 1, 0);
-        lv_obj_set_style_radius(s_mini_strip, 2, 0);
-        lv_obj_set_style_pad_all(s_mini_strip, 0, 0);
-        lv_obj_clear_flag(s_mini_strip, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(s_mini_strip, LV_OBJ_FLAG_CLICKABLE);
-
-        // Two rows in the same 26 px: EVEN on top, ODD below, a 2 px seam
-        // between. 16 px of the width goes to the E/O letters on the right so a
-        // glance says which row is which - the colours already match the slot
-        // countdown and the per-row E/O column (steel blue / warm orange).
-        const int lbl_w   = 24;
-        const int cells_w = MINI_STRIP_W - lbl_w;
-        const int row_h   = (MINI_STRIP_H - 2) / 2 - 2;   // 10 px each
-        for (int row = 0; row < 2; row++) {
-            int y = 2 + row * (row_h + 2);
-            lv_obj_t **cells = row ? s_mini_cells_o : s_mini_cells_e;
-            uint8_t   *prev  = row ? s_mini_prev_o  : s_mini_prev_e;
-            for (int i = 0; i < s_mini_n_slots; i++) {
-                int x0 = (i * cells_w) / s_mini_n_slots;
-                int x1 = ((i + 1) * cells_w) / s_mini_n_slots;
-                lv_obj_t *c = lv_obj_create(s_mini_strip);
-                lv_obj_set_size(c, (x1 - x0) - 1, row_h);
-                lv_obj_set_pos(c, x0, y);
-                lv_obj_set_style_bg_color(c, lv_color_hex(FT8_TONE_COL_UNKNOWN), 0);
-                lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-                lv_obj_set_style_border_width(c, 0, 0);
-                lv_obj_set_style_radius(c, 1, 0);
-                lv_obj_set_style_pad_all(c, 0, 0);
-                lv_obj_clear_flag(c, LV_OBJ_FLAG_CLICKABLE);
-                lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
-                cells[i] = c;
-                prev[i]  = MINI_C_UNKNOWN;
-            }
-            // The letter lives in a row-sized box and is CENTRED in it, rather
-            // than positioned by hand: a 20 px font has a ~25 px line box, so a
-            // hand-placed label would hang into the row below (or off the
-            // bottom of the strip). Centring puts the cap height inside the row
-            // and the box clips the rest.
-            lv_obj_t *tagbox = lv_obj_create(s_mini_strip);
-            lv_obj_set_size(tagbox, lbl_w, row_h);
-            lv_obj_set_pos(tagbox, cells_w, y);
-            lv_obj_set_style_bg_opa(tagbox, LV_OPA_TRANSP, 0);
-            lv_obj_set_style_border_width(tagbox, 0, 0);
-            lv_obj_set_style_pad_all(tagbox, 0, 0);
-            lv_obj_clear_flag(tagbox, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_clear_flag(tagbox, LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_t *tag = lv_label_create(tagbox);
-            lv_obj_set_style_text_font(tag, &lv_font_montserrat_20, 0);
-            lv_obj_set_style_text_color(tag,
-                lv_color_hex(row ? 0xFFA040 : 0x8AB4F8), 0);   // ODD orange / EVEN blue
-            lv_obj_clear_flag(tag, LV_OBJ_FLAG_CLICKABLE);
-            lv_label_set_text(tag, row ? "O" : "E");
-            lv_obj_center(tag);
-
-            // "No RX while TX'ing" overlay, on top of the cells (created after
-            // them, so it paints last) - hidden until mini_paint() has a reason
-            // to show it. Boxed and centred the same way the E/O tag is, so a
-            // 14 px font sits mid-row instead of hanging off its top edge.
-            lv_obj_t *notebox = lv_obj_create(s_mini_strip);
-            lv_obj_set_size(notebox, cells_w, row_h);
-            lv_obj_set_pos(notebox, 0, y);
-            lv_obj_set_style_bg_opa(notebox, LV_OPA_TRANSP, 0);
-            lv_obj_set_style_border_width(notebox, 0, 0);
-            lv_obj_set_style_pad_all(notebox, 0, 0);
-            lv_obj_clear_flag(notebox, LV_OBJ_FLAG_CLICKABLE);
-            lv_obj_clear_flag(notebox, LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_add_flag(notebox, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_t *note = lv_label_create(notebox);
-            lv_obj_set_style_text_font(note, &lv_font_montserrat_14, 0);
-            lv_obj_set_style_text_color(note, lv_color_hex(0xcccccc), 0);
-            lv_obj_clear_flag(note, LV_OBJ_FLAG_CLICKABLE);
-            lv_label_set_text(note, "No RX while TX'ing");
-            lv_obj_center(note);
-            if (row) s_mini_note_o = notebox; else s_mini_note_e = notebox;
-        }
-    }
+    /* F34: two-cycle waterfall, from under the Preset button to the TX row.
+     * It replaced the EVEN/ODD countdown; the tab at its right edge carries
+     * the slot colour. */
+    ft8_wf_create(s_left_pane, 0, 120);
 
     // TX row below the mini strip: [TXCQ <parity>] [TX <n> Hz].
     // Left cell cycles the CQ slot-parity preference (see update_parity_btns);
@@ -5591,13 +5495,19 @@ void ft8_screen_view_init(lv_obj_t *parent)
     // TX state indicator - hidden while idle; amber/armed or red/active,
     // tap to cancel/abort. See t_clock_cb (1 Hz refresh: state, colour,
     // countdown text) and tx_indicator_tap_cb (the tap action itself).
+    s_lbl_counts = lv_label_create(s_left_pane);
+    lv_label_set_text(s_lbl_counts, "");
+    lv_obj_set_style_text_color(s_lbl_counts, lv_color_hex(UI_COLOR_TEXT_SECONDARY), 0);
+    lv_obj_set_style_text_font(s_lbl_counts, &lv_font_montserrat_18, 0);
+    lv_obj_set_pos(s_lbl_counts, 0, 395);
+
     s_lbl_tx = lv_label_create(s_left_pane);
     lv_label_set_text(s_lbl_tx, "");
     lv_obj_set_style_text_font(s_lbl_tx, &lv_font_montserrat_24, 0);
     lv_obj_set_style_text_color(s_lbl_tx, lv_color_hex(UI_COLOR_TEXT_MUTED), 0);
     lv_label_set_long_mode(s_lbl_tx, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(s_lbl_tx, 288);
-    lv_obj_set_pos(s_lbl_tx, 0, 393);   // the "Active: N" line paid for the mini strip above
+    lv_obj_set_pos(s_lbl_tx, 0, 421);   // below the two counts
                                         // ⛔ NOTHING MOVES THIS ANY MORE. The comment used
                                         // to say js8_tabs_apply() shifted it to 461 in JS8
                                         // for the Free text button; that was already stale
@@ -5675,6 +5585,24 @@ void ft8_screen_view_init(lv_obj_t *parent)
         // that is too wide wraps inside its own button instead of centring
         // itself over the edge of the screen - which is what made this visible
         // only on the leftmost button.
+        /* Recall line (#27.1): same place as this row, shown only while the
+         * row is hidden. 288 x 52 at font 20 - two lines; "Re-call if free -
+         * tap to cancel" is 282 px (tools/measure_label.py), and LONG_DOT ends
+         * the call list with "..." rather than spilling past the pane.
+         * x = 16, the left pane's padding: at x = 0 (where the buttons sit,
+         * which have their own inner padding) the first letter was cut by the
+         * edge of the glass - seen in a bench1 screenshot, 2026-12-01. */
+        s_lbl_recall = lv_label_create(s_container);
+        lv_obj_set_size(s_lbl_recall, 288, 52);
+        lv_obj_set_pos(s_lbl_recall, 16, 552);
+        lv_label_set_long_mode(s_lbl_recall, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_font(s_lbl_recall, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(s_lbl_recall, lv_color_hex(0xFFA040), 0);
+        lv_label_set_text(s_lbl_recall, "");
+        lv_obj_add_flag(s_lbl_recall, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(s_lbl_recall, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_event_cb(s_lbl_recall, recall_cancel_tap_cb, LV_EVENT_CLICKED, NULL);
+
         const int bh = 64, gap = 4, bw = 76, by = 548;
         int x = 0;
         struct { const char *lbl; uint32_t col; lv_event_cb_t cb; lv_obj_t **ptr; } btns[] = {
@@ -5740,7 +5668,7 @@ void ft8_screen_view_init(lv_obj_t *parent)
     lv_obj_add_style(hdr, &s_style_header, 0);
     lv_obj_clear_flag(hdr, LV_OBJ_FLAG_SCROLLABLE);
 
-    struct { const char *t; int x; int w; lv_text_align_t a; } cols[10] = {
+    struct { const char *t; int x; int w; lv_text_align_t a; } cols[] = {
         { "SL",      COL_SLOT_X,    COL_SLOT_W,    LV_TEXT_ALIGN_LEFT  },
         { "CALL",    COL_CALL_X,    COL_CALL_W,    LV_TEXT_ALIGN_LEFT  },
         { "MESSAGE", COL_TEXT_X,    COL_MSG_W,     LV_TEXT_ALIGN_LEFT  },
@@ -5751,7 +5679,7 @@ void ft8_screen_view_init(lv_obj_t *parent)
         { "KM",      COL_KM_X,      COL_KM_W,      LV_TEXT_ALIGN_RIGHT },
         { "AGE",     COL_AGE_X,     COL_AGE_W,     LV_TEXT_ALIGN_RIGHT },
     };
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < (int)(sizeof cols / sizeof cols[0]); i++) {  // was 10 for 9 columns: a NULL-text label
         lv_obj_t *lbl = lv_label_create(hdr);
         lv_obj_add_style(lbl, &s_style_header_label, 0);
         lv_label_set_text(lbl, cols[i].t);
@@ -5789,12 +5717,15 @@ void ft8_screen_view_init(lv_obj_t *parent)
              MAX_ROWS, (unsigned)heap_before, (unsigned)heap_after,
              (int)heap_after - (int)heap_before);
 
+    /* Created after the right pane so they are drawn over it. */
+    band_hop_btns_create(s_container, LEFT_W + 8, MID_H - BAND_HOP_BTN_H, &s_hop_btns,
+                         hop_hold_cb, hop_next_cb);
+
     build_js8_tabs();
     js8_tabs_apply();
 
     s_t_refresh = lv_timer_create(t_refresh_cb, 500, NULL);
     s_t_clock   = lv_timer_create(t_clock_cb,  1000, NULL);
-    s_t_slotbar = lv_timer_create(t_slotbar_cb,  50, NULL);
 
     // Both panes are full-height and were created after the bottom separator,
     // so they painted over it - lift it above every sibling now that they all

@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "feat/psk31_tx.h"
 #include "cat.h"          // cat_is_ready - the dead-stream watchdog's CAT-alive test
 #include "usb_replug.h"   // the dead-stream watchdog's escalation
 #include "util/usb_patch_counters.h"  // #189: report the silent USB patches' counts
@@ -162,6 +163,24 @@ static uint8_t  s_bit_res     = 0;
 // samples, at which point the flat-spectrum floor is re-seeded so a stale
 // floor from before a QMX power cycle doesn't linger.
 static volatile bool s_flat_reset_pending = false;
+
+/* RX stream restart (Mark N8MH, 2026-12-05, build 22). The UAC driver
+ * resubmits an IN transfer only when it COMPLETES (uac_host.c, the IN done
+ * callback): a failed one is dropped and reported as TRANSFER_ERROR, and the
+ * pipe halts, so the other seven in flight never complete either. Measured:
+ * at key-down on 80 m one transfer failed with status 5 (OVERFLOW), the
+ * receive stream fell to 0 pairs/s and stayed there while CAT answered. The
+ * cure is the driver's own suspend + resume: halt, flush and clear the
+ * endpoint, then resubmit every transfer. Deferred while a TX burst holds the
+ * link - the restart sends SET_INTERFACE to the radio. Set from audio_task only. */
+static bool s_rx_restart_pending = false;
+/* A transfer error alone is not a dead stream: if the pipe did not halt, the
+ * other transfers keep delivering. Restart only once no data has arrived for
+ * RX_RESTART_QUIET_US since the error, so a healthy stream is never cut. */
+#define RX_RESTART_QUIET_US 1000000
+static int64_t s_rx_last_data_us = 0;
+static int64_t s_rx_err_us = 0;     // 0: restart requested by the ladder, no wait
+static const char *s_rx_restart_why = "";
 
 // Consumer (stub DSP) stats
 // Forward decls
@@ -416,8 +435,9 @@ static void uac_lib_event_cb(uint8_t addr, uint8_t iface_num,
         if (s_evt_queue) xQueueSend(s_evt_queue, &e, 0);
         break;
     case UAC_HOST_DRIVER_EVENT_TX_CONNECTED:
-        ESP_LOGI(TAG, "Lib event: TX_CONNECTED addr=%u iface=%u (ignored)",
+        ESP_LOGI(TAG, "Lib event: TX_CONNECTED addr=%u iface=%u",
                  addr, iface_num);
+        psk31_tx_iface(addr, iface_num);   // F07: PSK31 transmit audio
         break;
     default:
         ESP_LOGI(TAG, "Lib event %d addr=%u iface=%u", (int)event, addr, iface_num);
@@ -479,8 +499,9 @@ static void log_stats(void)
     //            case the radio is working perfectly and simply is not being
     //            asked for IQ audio any more. Nothing to reset, nothing to
     //            power-cycle; just ask again.
-    //   60 s  -> soft reset of the audio pipeline (the same reset the decode
-    //            watchdog uses).
+    //   60 s  -> restart the UAC stream (suspend + resume). Was a "soft
+    //            reset" that only re-seeded the spectrum floor - a no-op for
+    //            a stream that delivers nothing (Mark N8MH, 2026-12-05).
     //   120 s -> ONE usb_replug() (VBUS cycle - the recovery Roy performs by
     //            hand as a QMX power-cycle, minus the walk). Cap of 2 replugs
     //            per connection so a genuinely dead radio cannot put the port
@@ -501,8 +522,14 @@ static void log_stats(void)
                 ESP_LOGW(TAG, "dead stream: 30 s of silence with CAT alive - re-asserting IQ mode");
                 cat_request_iq_reassert();
             } else if (s_silent_secs == 60) {
-                ESP_LOGW(TAG, "dead stream: 60 s of silence with CAT alive - soft audio reset");
-                audio_request_reset();
+                /* Was audio_request_reset(), which only re-seeds the spectrum
+                 * floor on the next real sample - it cannot start a stream
+                 * that delivers none, so this rung did nothing (Mark N8MH,
+                 * 2026-12-05). Restart the UAC stream itself. */
+                ESP_LOGW(TAG, "dead stream: 60 s of silence with CAT alive - restarting the USB audio stream");
+                s_rx_restart_pending = true;
+                s_rx_restart_why = "60 s of silence";
+                s_rx_err_us = 0;
             } else if (s_silent_secs >= 120 && s_replug_used < 2) {
                 s_replug_used++;
                 s_silent_secs = 0;   // give the replug its own 120 s to prove itself
@@ -814,6 +841,20 @@ static esp_err_t open_and_start(uint8_t addr, uint8_t iface_num)
     return ESP_OK;
 }
 
+/* Restart the RX stream in place: the driver's suspend halts, flushes and
+ * clears the IN endpoint; resume sets the alt setting again and resubmits
+ * every transfer. The handle and the device stay open, so CAT is
+ * untouched. audio_task only. */
+static void rx_stream_restart(const char *why)
+{
+    esp_err_t es = uac_host_device_suspend(s_uac_dev);
+    audio_reset_frame_alignment();          // the driver ring was flushed
+    esp_err_t er = uac_host_device_resume(s_uac_dev);
+    s_flat_reset_pending = true;
+    ESP_LOGW(TAG, "RX stream restarted (%s): suspend %s, resume %s", why,
+             esp_err_to_name(es), esp_err_to_name(er));
+}
+
 static void audio_task(void *arg)
 {
     // Phase 5.7: polling loop mirroring qrp_companion (Zhenxing Han, N6HAN) mic_task pattern.
@@ -839,6 +880,12 @@ static void audio_task(void *arg)
                     ESP_LOGW(TAG, "Already streaming; ignoring extra RX_CONNECTED");
                 }
                 break;
+            case AE_TRANSFER_ERROR:
+                ESP_LOGW(TAG, "RX transfer failed - the stream stops until it is restarted");
+                s_rx_restart_pending = true;
+                s_rx_restart_why = "transfer error";
+                s_rx_err_us = esp_timer_get_time();
+                break;
             case AE_DISCONNECTED:
                 ESP_LOGW(TAG, "UAC disconnected, cleaning up");
                 audio_reset_frame_alignment();
@@ -850,6 +897,20 @@ static void audio_task(void *arg)
                 break;
             default:
                 break;
+            }
+        }
+        if (s_rx_restart_pending && s_uac_dev) {
+            const int64_t now = esp_timer_get_time();
+            /* Decide only after the window: transfers that completed before
+             * the halt can still be drained just after the error. */
+            const bool waited = !s_rx_err_us || now - s_rx_err_us >= RX_RESTART_QUIET_US;
+            if (waited && s_rx_err_us && now - s_rx_last_data_us < RX_RESTART_QUIET_US / 2) {
+                /* Data still arriving a second later: the pipe did not halt. */
+                ESP_LOGI(TAG, "RX transfer error: stream still delivering - no restart");
+                s_rx_restart_pending = false;
+            } else if (waited && !cat_poll_held_by_other(CAT_HOLD_TIME_SYNC)) {   // i.e. no TX burst
+                s_rx_restart_pending = false;
+                rx_stream_restart(s_rx_restart_why);
             }
         }
         if (s_uac_dev) {
@@ -871,7 +932,8 @@ static void audio_task(void *arg)
             //
             // Costs nothing when streaming (got_data == true), and turns the
             // dead-device case from a locked-up radio into an idle one.
-            if (!process_rx()) vTaskDelay(pdMS_TO_TICKS(5));
+            if (process_rx()) s_rx_last_data_us = esp_timer_get_time();
+            else vTaskDelay(pdMS_TO_TICKS(5));
         } else {
             vTaskDelay(pdMS_TO_TICKS(100));
         }

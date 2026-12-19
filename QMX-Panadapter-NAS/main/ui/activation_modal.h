@@ -1,4 +1,5 @@
 #pragma once
+#include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -15,6 +16,10 @@
 
 void activation_modal_init(void);
 void activation_modal_show(void);
+void activation_modal_hide(void);   // the lists above it close back into the window
+// Open the window with a programme and reference filled in (F33). The operator
+// still presses Start.
+void activation_modal_prefill(const char *sig, const char *ref);
 
 // True while an activation is running - the drawer button and the bottom bar
 // use it to show the reference rather than a generic label.
@@ -31,3 +36,7 @@ bool activation_describe(char *out, size_t out_sz);
  * `note` receives the line to show the operator. Returns records exported,
  * or -1 when none were (no card, nothing logged today, or nothing running). */
 int activation_stop(char *note, size_t note_sz);
+
+// What a self-spot would say now, for the Tab5 button and the web one.
+// NULL if complete, else why not.
+const char *activation_spot_values(char call[16], char ref[16], char mode[16], uint32_t *hz);

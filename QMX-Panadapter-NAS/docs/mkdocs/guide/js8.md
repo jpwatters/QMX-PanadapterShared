@@ -6,7 +6,7 @@ JS8 arrived in v1.17.0. What is proven and what is not is spelled out in [sectio
 
 ### 1. Selecting JS8
 
-Swipe → from the left edge to reach the FT8/FT4/JS8 view, then pick **JS8** from the **Preset** dropdown in the left pane. The dropdown is three wide now — FT8, FT4 and JS8.
+Swipe → from the left edge to open the **page picker** and tap the **JS8** tile. The page opens in JS8. You can also change between FT8, FT4 and JS8 with the **Preset** dropdown in the left pane.
 
 **All four JS8 speeds are selectable from v1.19.0** — Slow, Normal, Fast and Turbo — from the **JS8 speed** row in the settings drawer, and from the JS8 tab in the browser. Normal is the default and the one to use: 15-second slots, the same slot length as FT8.
 
@@ -33,6 +33,14 @@ right pane shows all three at once, top to bottom *(Ryan KK6DZB)*:
 
 Rows are tappable in both lists. The browser shows the same three panes, so you
 can watch a conversation from a laptop while the Tab5 sits with the radio.
+
+**The FT8 roster does not filter the Stations list (v2.3.0).** In JS8 the
+Stations list, on the Tab5 and in the browser, ignores *Show only CQ callers*,
+*RR73 counts as CQ*, *Only wanted entities*, *Also new calls*, *LoTW users only*
+and the *Chase States/provinces* buttons. JS8 stations seldom send `CQ`, and
+those filters were made for FT8 hunting, so with them on the list was nearly
+empty. The COUNTRY colours and *Hide worked-before* still apply. See
+[Roster](ft8-rx.md#roster-v230).
 
 The **Stations** and **Conversation** tabs are gone — there is nothing left to
 switch between. **Flush** stays, because it is an action rather than a view: it

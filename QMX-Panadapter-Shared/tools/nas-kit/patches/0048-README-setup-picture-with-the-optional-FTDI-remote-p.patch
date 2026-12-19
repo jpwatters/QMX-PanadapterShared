@@ -1,7 +1,7 @@
-From c299f79f76ae40ac800b5595c8e7ca88512663db Mon Sep 17 00:00:00 2001
+From 6bde169271ed371c362b2336afc346206de985a6 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 18:43:39 +0000
-Subject: [PATCH 48/54] README: setup picture with the optional FTDI remote
+Subject: [PATCH 48/55] README: setup picture with the optional FTDI remote
  power-on
 
 The setup picture (docs/nas/qmx-nas-setup.png) now shows the optional
@@ -18,12 +18,12 @@ Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
  2 files changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/README.md b/README.md
-index a508051e..755f0813 100644
+index 87e5d17f..f8cccd07 100644
 --- a/README.md
 +++ b/README.md
-@@ -29,7 +29,7 @@ Each new upstream release can stop the patches applying: new settings take the s
- | v2.1.2 (2026-11-26) | Bits 163-168 (FT8/FT4 band hopping and spectrum height); drawer section 57 (band hopping); the PSK reporter and FT8 key-down checks changed next to NAS lines | Relay setting bit 169; Radio source section 58, Power off 59, Power on 60; both checks keep upstream’s new code and accept Ethernet or Wi-Fi |
- | v2.2.0 (2026-12-03) | Nothing in the code: the kit could not merge a README patch made on top of another one | Series rebased onto v2.2.0 without conflicts; the kit now rebases by itself when that happens, and checks settings slots and drawer sections |
+@@ -32,7 +32,7 @@ Each new upstream release can stop the patches applying: new settings take the s
+ | v2.3.0 (2026-12-06) | Upstream’s FT8 roster took settings bits 169-170; two new download tasks (LoTW users, Wavelog confirmations) checked Wi-Fi only | Relay setting bit 171; the new downloads accept Ethernet or Wi-Fi |
+ | v2.4.0 (2026-12-18) | Upstream took settings bits 171-172 (CW send speed, keyer restore); the config export, PSK Reporter and WSPR self-spot code changed on the lines the NAS edits; the FT8 controls line on the web page changed again; a new standing patch needs USB CDC driver 2.4.1 or later | Relay setting bit 173; the NAS lines rewritten in upstream’s new style; the 10-burst test button stays after Call CQ; the pinned USB CDC driver moved from 2.4.0 to 2.4.1, the version upstream builds with |
  
 -<p align="center"><img src="docs/nas/qmx-nas-setup.png" alt="QRP Labs QMX+ connected by USB to a Synology DS416j NAS, wired to a Ubiquiti 8-port switch on the LAN; an M5Stack Tab5 joins either by Wi-Fi or by Ethernet through the optional W5500 PoE base on switch port 1" width="600"></p>
 +<p align="center"><img src="docs/nas/qmx-nas-setup.png" alt="QRP Labs QMX+ connected by USB to a Synology DS416j NAS, with an optional PC817 opto board on the QMX+ power-on pins driven from the NAS by an FTDI TTL-232R-5V cable; the NAS is wired to a Ubiquiti 8-port switch on the LAN; an M5Stack Tab5 joins either by Wi-Fi or by Ethernet through the optional W5500 PoE base on switch port 1" width="600"></p>

@@ -6,7 +6,7 @@
 | Firmware base | Upstream SteffenLav/qmx-panadapter **{BASE}**, plus the NAS patch series {SERIES} (reports itself as **{NAS}**)
 | Folders (Mac) | ~/src/QMX-Panadapter-NAS (newest upstream + NAS patches; build, flash and test here); ~/src/QMX-Panadapter-Shared (last version tested on the hardware); ~/src/QMX-Panadapter-NAS/tools/nas-kit (the update kit, the current patch series and this document's source, copied into every build)
 | Relay | tools/nas-relay/qmx_nas_relay.py (Python 3). Synology DSM: native, started by Task Scheduler. Raspberry Pi 4/5: the same file as a systemd service (tools/pi-relay)
-| Network | TCP 7355 QMXR/1 to the Tab5 (I/Q, CAT, Radio menus, relay-timed transmit); TCP 7356 QMX serial port 3 for PC software; TCP 7357 listen-only I/Q copy; UDP 7355 discovery (QMXR? / QMXR!)
+| Network | TCP 7355 QMXR/1 to the Tab5 (I/Q, CAT, Radio menus, relay-timed transmit); TCP 7356 QMX serial port 3 for PC software; TCP 7357 I/Q copy, and SSB transmit audio from clients that ask (tx=1); UDP 7355 discovery (QMXR? / QMXR!)
 | Tested on | Synology DS416j, DSM 7.4.1, NAS at 10.0.0.137, with a QMX+ (firmware 1_03_002) and an M5Stack Tab5
 | Toolchain | ESP-IDF v5.4.4, target ESP32-P4; built and flashed from a Mac with tools/mac-build-flash.sh
 | Document date | {DATE}
@@ -43,7 +43,7 @@ QMX / QMX+ --USB--> Synology NAS or Raspberry Pi 4/5  (qmx_nas_relay.py)
                          |                                (Radio source: NAS; Wi-Fi or W5500 Ethernet)
                          | TCP 7356  QMX serial port 3, raw bytes
                          +------------------------------> PC software / the Mac TCI bridge (CAT)
-                         | TCP 7357  copy of the I/Q, listen only
+                         | TCP 7357  copy of the I/Q; SSB transmit audio in (tx=1)
                          +------------------------------> the Mac TCI bridge (receive audio for WS / WSJT-X)
                          |
                          + UDP 7355  answers "QMXR?" with "QMXR! <ip> <port>" (Find NAS)
@@ -159,7 +159,7 @@ each relay  -> direct     QMXR! <relay IP> <TCP port>    e.g. QMXR! 10.0.0.137 7
 - **main/net/webserver.c, www/index.html**: Radio source on the web page (Radio menu, with its own Find NAS) and /api/relay, /api/relay/find; the URI handler limit raised so the live-spectrum socket registers; the 10-burst test button (shown only at http://qmx.local/?test); the bottom bar names Ethernet while it is in use; /api/status reports eth.
 - **main/ft8_tx.c**: hands each FT8/FT4 burst to the relay when it is connected over the network and the relay supports it; logs the relay’s TX_DONE report; refuses to key while the relay reports TX locked.
 - **main/rtty_tx.c**: upstream’s RTTY transmit (v2.0.0) refuses while the relay reports TX locked. Its tones are sent by the Tab5 itself, not relay-timed.
-- **main/storage/settings.c/.h, config_io.c, main.c**: relay_host / relay_port settings (dirty bit DIRTY_RELAY, now 169 with DIRTY_WORDS 6), the config-file keys, and start-up.
+- **main/storage/settings.c/.h, config_io.c, main.c**: relay_host / relay_port settings (dirty bit DIRTY_RELAY, now 173 with DIRTY_WORDS 6), the config-file keys, and start-up.
 - **Version**: builds report the upstream version with -NAS appended, e.g. {NAS}.
 
 ## 5.1 Wired Ethernet: M5Stack W5500 PoE base
@@ -278,6 +278,17 @@ A QMX/QMX+ that is switched off has no USB device, so PS1; (power on) can never 
 - Options: --power-button auto|off, --power-hold 1.8, --power-line rts|dtr, --power-press.
 - Before wiring, confirm on the QMX+ schematic which pin of the VOL switch is ground and that this switch wakes the radio from off.
 
+## 6.2 SSB transmit audio over the network
+
+A client on the I/Q port (TCP 7357) whose HELLO says tx=1 may also send audio: TXA_OPEN, then TXA_DATA frames of int16 48 kHz mono, then TXA_CLOSE. The relay plays it on the QMX's USB sound-card playback stream - the device WSJT-X plays into when the radio is on a PC - converted to the radio's 24-bit stereo format, with up to 400 ms buffered and silence filling any gap. With the radio in SSB and SSB menu > Input = USB (or Auto), that audio goes on the air; the radio applies no AGC or compression, so send it at full scale. PTT stays on CAT: the client sends TX; and RX; on serial port 3 (TCP 7356). The relay's HELLO reply carries txaudio=1 only when the radio has a playback stream and the client said tx=1, so an older relay simply leaves it out.
+
+```
+# dummy load first: key the radio on port 3 and send a 1 kHz tone for 5 s
+python3 tools/nas-relay/txaudio_test.py --host 10.0.0.137 --tone 1000 --seconds 5
+# a recording; or --no-key to send audio without keying
+python3 tools/nas-relay/txaudio_test.py --host 10.0.0.137 --wav my_voice_48k_mono.wav
+```
+
 # 7. Raspberry Pi relay: installation, operation and maintenance
 
 The Pi runs the same qmx_nas_relay.py, unchanged: it reaches the QMX through Linux usbfs, which the Pi has. Its USB structures and ioctl numbers were checked against the 64-bit ARM kernel headers; on the Pi it detaches the kernel’s serial and audio drivers from the QMX, as on any Linux. Status: written, not yet run on a Pi.
@@ -375,6 +386,9 @@ Upstream (SteffenLav/qmx-panadapter) releases often, and each release is a movin
 | v2.1.0 (2026-11-22) | No conflicting change, but git am stopped at 0029: the series had grown on the Mac on top of v2.0.2 (0047-0052), and a patch made on top of earlier ones names README blobs that only exist with v2.0.2 underneath, so git am could not build its three-way base ("sha1 information is lacking"). Upstream also moved every "did not transmit" refusal to a red alert toast | The series was rebased onto v2.1.0 (it merged without conflicts) and SERIES_BASE is v2.1.0; the "TX locked" refusals use the red alert toast too (0053). Settings bits and drawer sections unchanged (DIRTY_RELAY 163, sections 57-59) |
 | v2.1.2 (2026-11-26) | Upstream took settings bits 163-168 (spectrum/waterfall split height, FT8/FT4 receive band hopping, TXCQ period, hop CQ split, WSPR hop stay), so DIRTY_RELAY 163 now collided; drawer section 57 (FT8/FT4 band hopping); psk_rx.c's network check became three lines with a reason ("WiFi not connected"); ft8_tx.c gained a wait for the radio to confirm a band hop before key-down, next to the TX-locked check | DIRTY_RELAY 169 (22 free) (0001); Radio source section 58, Power off the radio 59, Power on the radio 60, N_DRAWER_SECTIONS 61 (0005, 0049, 0050); psk_rx.c keeps upstream's reasons and says "network not connected" when neither Ethernet nor Wi-Fi is up (0040); the TX-locked refusal sits after the band-hop check (0029) |
 | v2.2.0 (2026-12-03) | Nothing in the code: git am stopped at 0049 ("sha1 information is lacking"), a README patch made on top of 0048 whose "before" README never exists once upstream's README has changed. Upstream's CAT link-up now waits for each answer, and logs the last commands when CAT goes silent | The series rebased onto v2.2.0 without conflicts; settings bits and drawer sections unchanged (DIRTY_RELAY 169, sections 58-60). The kit now does this itself: when git am fails it applies the series on SERIES_BASE and rebases it onto the new release, and accepts only a conflict-free rebase that check_dirty_bits and check_drawer_sections pass. The new CAT waits are transport-independent and work over the NAS |
+| v2.2.1 (2026-12-04) | Upstream added a re-call list line (Fox/Hound re-calls) to the FT8 controls on the web page - the same line where the NAS adds its hidden 10-burst test button, so both the kit's git am and its new rebase stopped on a real conflict in index.html | The 10-burst test button sits after "Call CQ" in upstream's new line (0015); nothing else needed hand work. Settings bits and drawer sections unchanged (DIRTY_RELAY 169, sections 58-60) |
+| v2.3.0 (2026-12-06) | Upstream's FT8 roster (GridTracker-style filters, States, LoTW users) took settings bits 169-170 for the HamQTH lookup login, so DIRTY_RELAY 169 collided, and added them to the config export list on the line where the NAS adds DIRTY_RELAY; two new network fetches (LoTW activity list, Wavelog confirmations) asked only for Wi-Fi | DIRTY_RELAY 171 (20 free) and both lists merged (0001); the LoTW and Wavelog fetches accept Ethernet or Wi-Fi via net_is_up() (0040). Drawer sections unchanged (58-60) |
+| v2.4.0 (2026-12-18) | Upstream took settings bits 171-172 (CW send speed, keyer restore), so DIRTY_RELAY 171 collided; config_io.c now reads the settings through a pointer on the export lines where the NAS adds relay_host / relay_port; the PSK Reporter and WSPR self-spot tasks moved their settings to the heap on the lines where the NAS asks net_is_up(); the FT8 controls line on the web page changed where the NAS adds its 10-burst test button; a new standing patch needs usb_host_cdc_acm 2.4.1 or later | DIRTY_RELAY 173 (18 free) and the relay export lines rewritten with c-> (0001); upstream's heap settings kept with net_is_up() (0040); the button stays after Call CQ (0015). The NAS pin of usb_host_cdc_acm moved from 2.4.0 to 2.4.1, the version upstream builds with (main/idf_component.yml, 0004); compile-checked with it. Drawer sections unchanged (58-60) |
 
 !small Each port is checked the same way: a full ESP-IDF v5.4.4 build with every source compiled and the standing patches applied, upstream’s check scripts (check_dirty_bits, check_tx_guard, check_unattended_tx, check_web, check_webui, check_docs) and host harnesses run on plain upstream and on the NAS version with the same results, and the new kit run against GitHub on the Mac, producing the same tree. The relay’s discovery fix (0042, 2026-10-31) was not a port: it was found on the NAS when a VPN client was connected (section 3).
 
@@ -467,6 +481,7 @@ An FT8 transmission carries a 77-bit message plus a 14-bit CRC (91 bits), LDPC-e
 | Raspberry Pi relay | Written; not yet run on a Pi
 | Mac TCI bridge | Bench-tested against the relay’s fake radio (receive audio pitch, FT8 GFSK tones at 160 ms ± 1 ms, Tab5 network test passing at the same time); not yet used with WS on the air
 | Remote Power-ON (FTDI cable, 6.1) | Tested in the relay with its fake radio (PS;, PS1;, no second press while booting, port 3 reopening, the radio going off again) and the USB requests checked (0x0200, 0x0202, 0x0200); nettest still passes. Not yet run on the NAS with the cable and board
+| SSB transmit audio (6.2) | Tested with the relay's fake radio: 2 s of 1 kHz tone from txaudio_test.py, 96,000 frames played, none dropped or filled, keyed and unkeyed on port 3. Not yet tried on the radio |
 | Wired Ethernet (W5500 PoE base) | Full ESP-IDF build succeeds; the base was detected on a Tab5 (eth.present); not yet used with a cable
 | FT4 relay-timed bursts | Supported by the same path; not yet measured on the air
 | RTTY over the NAS | New in upstream v2.0.0. Receive uses the same I/Q as everything else; transmit tones are sent by the Tab5 over the network (not relay-timed), so Wi-Fi timing applies. Not yet tried over the NAS

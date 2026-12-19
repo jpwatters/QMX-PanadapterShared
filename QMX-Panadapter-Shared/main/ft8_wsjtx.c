@@ -1227,6 +1227,27 @@ static int unpack_dxped(const int8_t* b, char* msg)
     return 1;
 }
 
+int wsx_unpack_payload(const uint8_t* payload, ftx_callsign_hash_interface_t* hash_if, char* text)
+{
+    int8_t b[77];
+    for (int i = 0; i < 77; i++) b[i] = (int8_t)((payload[i / 8] >> (7 - i % 8)) & 1);
+    int n3 = b[71] * 4 + b[72] * 2 + b[73];
+    int i3 = b[74] * 4 + b[75] * 2 + b[76];
+    ftx_message_t m;
+    memset(&m, 0, sizeof m);
+    memcpy(m.payload, payload, FTX_PAYLOAD_LENGTH_BYTES);
+    ftx_message_offsets_t off;
+    g_hash = hash_if;
+    int ok = (i3 == 5)            ? unpack_i3_5(b, text)
+           : (i3 == 0 && n3 == 1) ? unpack_dxped(b, text)
+           : ftx_message_decode(&m, &lk_if, text, &off) == FTX_MESSAGE_RC_OK;
+    /* Store calls exactly as the live path does. Without this the phantom
+     * Fox's own CQ never taught the table its call, and its compound
+     * message read "<...>" (bench1, 2026-12-01). */
+    unpack77_save(&m, b, i3);
+    return ok;
+}
+
 /* packjt77's callok(): 3+ chars, not Q..., call area digit at 2 or 3, a
  * letter in the prefix, an all-letter suffix (sfx is CHARACTER*3). */
 static int callok(const char* w)
@@ -2641,6 +2662,14 @@ void wsx_piece_end(void) { g_piece_npasses = 0; g_piece_maxosd = 2; g_piece_ndee
 void wsx_piece_set_ndeep(int ndeep) { g_piece_ndeep = ndeep; }
 /* AP type 1 only ("CQ ??? ???", ft8b passes 6-7): the MyCall/DxCall types
  * are disabled (apsym[0] = 99, exactly ft8b's "mycall unusable" mark). */
+/* bench1 2026-12-06: piece_setup() resets g_piece_p, so hash_if was always
+ * NULL here. ft8b then set the shared g_hash to NULL, every hashed call in a
+ * piece decode read "<...>" ('OZ1LAV <...> R-09' while the base pass of the
+ * next slot read 'OZ1LAV <EO210WLP> R-09'), and the piece pass stored no
+ * calls. An answer to our CQ from a nonstandard call that only the piece
+ * pass decoded (#33) could not be matched. */
+void wsx_piece_set_hash(ftx_callsign_hash_interface_t* hash_if) { g_piece_p.hash_if = hash_if; }
+
 void wsx_piece_set_ap_cq(int on)
 {
     g_piece_p.lapon = on ? 1 : 0;

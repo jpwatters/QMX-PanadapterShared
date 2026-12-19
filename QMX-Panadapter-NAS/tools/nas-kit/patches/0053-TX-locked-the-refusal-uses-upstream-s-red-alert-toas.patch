@@ -1,7 +1,7 @@
-From 21499607212f102a942ba644aede001c820c4f20 Mon Sep 17 00:00:00 2001
+From 41d8087db55bdf6ed702570dbe1582532e657451 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 22 Nov 2026 13:25:45 -0600
-Subject: [PATCH 53/54] TX locked: the refusal uses upstream's red alert toast
+Subject: [PATCH 53/55] TX locked: the refusal uses upstream's red alert toast
  (v2.1.0)
 
 Upstream v2.1.0 shows every "did not transmit" refusal in the opaque,
@@ -20,10 +20,10 @@ Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
  4 files changed, 5 insertions(+), 5 deletions(-)
 
 diff --git a/main/ft8_tx.c b/main/ft8_tx.c
-index 50d021d5..9d7c26f9 100644
+index 7aba938d..1d5f2ad1 100644
 --- a/main/ft8_tx.c
 +++ b/main/ft8_tx.c
-@@ -1331,7 +1331,7 @@ void ft8_tx_run(const ft8_tx_request_t *req)
+@@ -1338,7 +1338,7 @@ void ft8_tx_run(const ft8_tx_request_t *req)
          // meantime). Not keyed at all - the relay would drop it anyway.
          ESP_LOGW(TAG, "TX not keyed: " RADIO_RELAY_TX_LOCKED_MSG " (%s)", lock_why);
          ft8_status_set("%s", RADIO_RELAY_TX_LOCKED_MSG);
@@ -32,7 +32,7 @@ index 50d021d5..9d7c26f9 100644
      } else if (strcmp(mode, "DiGi") != 0) {
          ESP_LOGW(TAG, "TX aborted before key-up: mode drifted to '%s' (need DiGi)", mode);
      } else {
-@@ -1622,7 +1622,7 @@ void ft8_tx_run(const ft8_tx_request_t *req)
+@@ -1629,7 +1629,7 @@ void ft8_tx_run(const ft8_tx_request_t *req)
                      // the check above and the hand-over.
                      ESP_LOGW(TAG, "relay refused the burst: " RADIO_RELAY_TX_LOCKED_MSG);
                      ft8_status_set("%s", RADIO_RELAY_TX_LOCKED_MSG);
@@ -68,7 +68,7 @@ index a1fd3076..0aa5a0d6 100644
      }
      /* ⛔ BAND GUARD (T48). Tune keys a CARRIER, and in MD8 the emitted RF is
 diff --git a/main/wspr_tx.c b/main/wspr_tx.c
-index 66b826a6..6fad9515 100644
+index 55999f72..6da4a391 100644
 --- a/main/wspr_tx.c
 +++ b/main/wspr_tx.c
 @@ -551,7 +551,7 @@ static void run_burst(const wspr_tx_request_t *req)

@@ -1,5 +1,9 @@
+#include "esp_attr.h"   // EXT_RAM_BSS_ATTR
 #include "rx_audio.h"
+#include "feat/sstv_mode.h"
+#include "cat/cat.h"
 #include "rtty_rx.h"
+#include "feat/rx_rec.h"   // F17: recorder is a consumer of this chain
 
 #include <string.h>
 #include <stdlib.h>
@@ -419,7 +423,7 @@ static int16_t          *s_cap        = NULL;   /* PSRAM, mono, DSP_SAMPLE_RATE_
 static volatile uint32_t s_cap_cap    = 0;      /* capacity in samples */
 static volatile uint32_t s_cap_n      = 0;      /* samples written */
 static volatile bool     s_cap_run    = false;
-static uint32_t          s_cap_gap[RXCAP_MAX_GAPS];  /* sample index of each gap */
+static EXT_RAM_BSS_ATTR uint32_t          s_cap_gap[RXCAP_MAX_GAPS];  /* sample index of each gap */
 
 /* ⛔ WHY THIS DUMPS OVER SERIAL AND NOT OVER WiFi (2026-09-06).
  *
@@ -1422,7 +1426,9 @@ static void rtty_fe_run(const int16_t *iq, int pairs)
     if (!rtty_fe_init()) return;
     rtty_rx_cfg_t c;
     rtty_rx_get_cfg(&c);
-    int iq_hz = c.offset_hz + ui_get_if_offset_hz();
+    /* F11: SSTV mixes its own video centre to 0, mirrored on LSB. */
+    const int tone_hz = sstv_mode_active() ? sstv_mode_nco_hz(cat_get_frequency()) : c.offset_hz;
+    int iq_hz = tone_hz + ui_get_if_offset_hz();
     if (iq_hz != s_rt_iq_hz) {
         float w = 2.0f * (float)M_PI * (float)iq_hz / (float)DSP_SAMPLE_RATE_HZ;
         s_rt_nco.step_re = cosf(w);
@@ -1442,7 +1448,7 @@ static void rtty_fe_run(const int16_t *iq, int pairs)
     dsps_fird_f32(&s_rt_fir_im, s_rt_mix_im, s_rt_out_im, n);
     /* Baseband 0 IS the tone centre, so the demod's centre is 0 Hz. */
     rtty_rx_feed(s_rt_out_re, s_rt_out_im, n,
-                 (float)DSP_SAMPLE_RATE_HZ / (float)RTTY_FE_D, c.offset_hz);
+                 (float)DSP_SAMPLE_RATE_HZ / (float)RTTY_FE_D, tone_hz);
 }
 
 // What center/half-bandwidth the given mode wants right now, tracking the
@@ -1619,6 +1625,30 @@ static inline void webaud_push(const int16_t *out, int pairs)
     }
 }
 
+/* F17: recorder tap. Same 48k->12k decimation as the browser, both slots
+ * averaged to mono, handed to rx_rec_put() in blocks. Own filter state, so the
+ * browser and the recorder cannot disturb each other. */
+static webaud_decim_t s_rec_dec[2];
+static bool s_rec_dec_ready = false;
+static inline void rec_push(const int16_t *out, int pairs)
+{
+    if (!rx_rec_is_on()) { s_rec_dec_ready = false; return; }
+    if (!s_rec_dec_ready) {
+        webaud_decim_reset(&s_rec_dec[0]);
+        webaud_decim_reset(&s_rec_dec[1]);
+        s_rec_dec_ready = true;
+    }
+    int16_t blk[DSP_FFT_SIZE / WEBAUD_DECIM + 2];
+    int nb = 0;
+    for (int i = 0; i < pairs; i++) {
+        int16_t v0, v1;
+        bool got = webaud_decim_push(&s_rec_dec[0], (float)out[2 * i], &v0);
+        (void)webaud_decim_push(&s_rec_dec[1], (float)out[2 * i + 1], &v1);
+        if (got && nb < (int)(sizeof blk / sizeof blk[0])) blk[nb++] = (int16_t)(((int32_t)v0 + v1) / 2);
+    }
+    if (nb) rx_rec_put(blk, nb);
+}
+
 void rx_audio_web_set_enabled(bool en)
 {
     if (en == s_web_en) return;
@@ -1724,7 +1754,8 @@ static void rx_audio_task(void *arg)
          * plays nothing. It is NOT a listener for rx_audio_any_listener() -
          * the background feeds gate on someone hearing audio. */
         bool rtty = rtty_rx_is_on();
-        if ((!s_enabled || s_suspended) && !s_web_en && !rtty) {
+        bool rec  = rx_rec_is_on();   // F17: reads the chain like RTTY, plays nothing
+        if ((!s_enabled || s_suspended) && !s_web_en && !rtty && !rec) {
             if (active_prev) { dsp_rxaudio_forward_enable(false); active_prev = false; }
             // Fully asleep - zero wakeups, zero cost - until
             // rx_audio_set_enabled(true) gives this notification. This is the
@@ -1742,12 +1773,12 @@ static void rx_audio_task(void *arg)
          * it back on disconnect. Nothing is persisted, so a reboot restores
          * whatever he set. */
         bool codec_out = (s_enabled && s_codec_ready && !s_web_en);
-        rxaud_mode_t mode = (codec_out || s_web_en || rtty) ? mode_from_cat_str(cat_get_mode_str())
+        rxaud_mode_t mode = (codec_out || s_web_en || rtty || rec) ? mode_from_cat_str(cat_get_mode_str())
                                                             : RXAUD_MODE_NONE;
         /* The QMX streams the same I/Q in every mode, so RTTY needs no
          * particular one; in a mode the audio path does not demodulate
          * (DIGI) it runs on the USB setup, D=8 = 6 kHz. */
-        if (mode == RXAUD_MODE_NONE && rtty) mode = RXAUD_MODE_SSB;
+        if (mode == RXAUD_MODE_NONE && (rtty || rec)) mode = RXAUD_MODE_SSB;
         bool active = (mode != RXAUD_MODE_NONE);
 
         if (!active) {
@@ -2022,6 +2053,7 @@ static void rx_audio_task(void *arg)
             int64_t w0 = esp_timer_get_time();
             rxcap_push(s_out, DSP_FFT_SIZE);   /* record exactly what is played */
             webaud_push(s_out, DSP_FFT_SIZE);  /* ...and send the browser the same */
+            rec_push(s_out, DSP_FFT_SIZE);
             if (codec_out)
                 if (!s_aux_claimed)
                     esp_codec_dev_write(s_codec, s_out, DSP_FFT_SIZE * 2 * (int)sizeof(int16_t));
@@ -2799,6 +2831,7 @@ static void rx_audio_task(void *arg)
 
         rxcap_push(s_out, pairs);   /* record exactly what is played */
         webaud_push(s_out, pairs);  /* ...and send the browser the same */
+        rec_push(s_out, pairs);
         rxcap_auto_tick();          /* self-arm / self-dump, no host needed */
         /* ⛔ WITHOUT THE CODEC, THIS LOOP HAS NO PACER. The blocking write is
          * what holds the task to real time; dsp_rxaudio_read()'s 60 ms
@@ -2940,10 +2973,10 @@ void rx_audio_init(void)
 {
     if (s_task) return;  // already initialised
 
-    qmx_settings_t cfg;
-    settings_load_all(&cfg);
-    s_enabled = cfg.rx_audio_en;
-    s_volume  = cfg.rx_audio_vol;
+    SETTINGS_ON_HEAP(cfg);
+    settings_load_all(cfg);
+    s_enabled = cfg->rx_audio_en;
+    s_volume  = cfg->rx_audio_vol;
     rx_audio_apply_settings();   // gain ceiling, the three pan controls, binaural on/off
     // NOT net_quiet - that stays OTA-only (see net_quiet.h). Standing
     // feeds that should hold off while RX audio is on (SelfSpotter and
@@ -2980,6 +3013,10 @@ void rx_audio_init(void)
     s_web_ring  = heap_caps_malloc(WEBAUD_RING_N * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM);
     webaud_decim_init(&s_web_dec[0], DSP_SAMPLE_RATE_HZ);
     webaud_decim_init(&s_web_dec[1], DSP_SAMPLE_RATE_HZ);
+    /* F17: the recorder has its own filter pair. Without this init the coefficients are zero
+     * and the recording is a valid WAV of pure silence (bench1, 2026-12-15, 13 min of zeros). */
+    webaud_decim_init(&s_rec_dec[0], DSP_SAMPLE_RATE_HZ);
+    webaud_decim_init(&s_rec_dec[1], DSP_SAMPLE_RATE_HZ);
     /* Deliberately NOT in the fatal list below: the speaker must not be
        lost because the browser's ring could not be allocated. */
     if (!s_web_ring) ESP_LOGW(TAG, "web-audio ring alloc failed; "
@@ -3195,8 +3232,8 @@ static void preopen_body(void)
     // codec open for the whole session; the task only writes when RX audio is
     // active. Gated on the persisted enable flag so units that never use RX
     // audio don't claim I2S/DMA at all (and there's zero risk to USB host).
-    qmx_settings_t cfg;
-    settings_load_all(&cfg);
+    SETTINGS_ON_HEAP(cfg);
+    settings_load_all(cfg);
     /* ⛔ THE WEB-RADIO PLAYER IS THE SECOND CONSUMER OF THIS OUTPUT, and it
      * cannot open the codec itself - by the time the operator taps a station
      * the USB host has the DMA RAM. So the player's flag has to be read HERE,
@@ -3206,11 +3243,11 @@ static void preopen_body(void)
      * rx_audio_en was at its default false, the codec was never opened, and
      * every station tap answered "The audio output is not open". The player
      * looked broken; the gate was one boot earlier. */
-    if (!cfg.rx_audio_en && !cfg.webradio_en) {
+    if (!cfg->rx_audio_en && !cfg->webradio_en) {
         ESP_LOGI(TAG, "preopen skipped (RX audio and web radio both disabled)");
         return;
     }
-    s_volume = cfg.rx_audio_vol;
+    s_volume = cfg->rx_audio_vol;
 
     // Same reasoning as the I2S channel below: claim the forward ring (96 KB PSRAM)
     // now, before WiFi/BLE/spots fragment internal RAM. See dsp.c.
@@ -3354,7 +3391,27 @@ bool rx_audio_is_enabled(void) { return s_enabled; }
  * periodic users on the device - and MEASURED 2026-10-15, their transfers also
  * pause the WebSocket for 300-716 ms EVERY ~31 SECONDS, which a web listener
  * hears as a break-up twice a minute. Same cost, same answer. */
-bool rx_audio_any_listener(void) { return s_enabled || s_web_en; }
+/* ⭐ THE SELFSPOTTER OWNS THE BOARD WHILE IT IS OPEN (operator, 2026-12-18:
+ * "why does the user need to listen while self-spotting?"). The speaker chain is
+ * suspended for that time and the feeds run; leaving restores it. Session only,
+ * never persisted. A browser listener is not ours to remove: s_web_en still
+ * holds the feeds off, exactly as before. */
+static bool s_map_claim = false;
+static bool s_map_suspended = false;   /* true only if WE did the suspending */
+
+void rx_audio_map_claim(bool on)
+{
+    if (on == s_map_claim) return;
+    s_map_claim = on;
+    if (on) {
+        if (s_enabled && !s_suspended) { s_map_suspended = true; rx_audio_suspend(true); }
+    } else if (s_map_suspended) {
+        s_map_suspended = false;
+        rx_audio_suspend(false);
+    }
+}
+
+bool rx_audio_any_listener(void) { return (s_enabled && !s_map_claim) || s_web_en; }
 
 /* See rx_audio.h at RX_AUDIO_HOLDS_OFF_FEEDS for why this is separate. */
 bool rx_audio_holds_off_feeds(void)

@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdlib.h>
 
+#include "util/country.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
@@ -60,6 +61,7 @@ static inline void unlock(void) { if (s_mtx) xSemaphoreGive(s_mtx); }
 
 void wspr_spots_add(const wspr_spot_t *spot)
 {
+    if (spot) country_note_grid(spot->call, spot->grid);
     if (!s_ring || !spot) return;
     if (!lock()) return;
     s_ring[s_head] = *spot;
@@ -157,8 +159,8 @@ int wspr_spots_repeat_calls(void)
     return n;
 }
 
-/* Publishable and not yet sent. See wspr_spots.h for why "heard more than
- * once" is the gate and why nothing is marked here. */
+/* Not yet sent, newest first. See wspr_spots.h for why every decode is
+ * published and why nothing is marked here. */
 int wspr_spots_pending_upload(wspr_spot_t *out, int max)
 {
     if (!out || max <= 0 || !s_ring) return 0;
@@ -167,13 +169,13 @@ int wspr_spots_pending_upload(wspr_spot_t *out, int max)
     for (int a = 0; a < s_count && n < max; a++) {
         const int ia = (s_head - 1 - a + WSPR_SPOT_RING * 2) % WSPR_SPOT_RING;
         if (s_ring[ia].sent) continue;
-        /* Confirmed = this callsign appears at least twice in the ring. */
-        int seen = 0;
-        for (int b = 0; b < s_count && seen < 2; b++) {
-            const int ib = (s_head - 1 - b + WSPR_SPOT_RING * 2) % WSPR_SPOT_RING;
-            if (!strcmp(s_ring[ib].call, s_ring[ia].call)) seen++;
-        }
-        if (seen < 2) continue;
+        /* ⛔ NO HEARD-TWICE GATE ANY MORE (removed 2026-12-03). It required a
+         * call to appear twice in this 256-spot ring, and with band hopping a
+         * station heard once per band visit rarely did: Bryan N0LUF saw about
+         * 25 % of his decodes reach wsprnet. WSJT-X publishes every decode its
+         * decoder accepts, and the measurement in wspr_spots.h showed ours
+         * fabricates no more often. Do not bring it back without a measured
+         * fabrication on the CURRENT decoder. */
         out[n++] = s_ring[ia];
     }
     unlock();

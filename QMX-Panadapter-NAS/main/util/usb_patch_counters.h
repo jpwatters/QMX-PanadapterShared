@@ -40,4 +40,13 @@ extern volatile uint32_t g_qmx_usb_buffer_parse_no_urb;
 // from the 10 s heap watchdog, so printing zeros every tick would be pure noise
 // on a healthy device - and worse, would make the interesting case easy to miss.
 // A line appearing at all is the positive evidence the patch fired.
+// CDC-ACM bulk IN poll re-armed after a transfer error, and re-arms refused
+// (over 5 in 10 s) or failed. apply_cdc_acm_in_error_rearm.ps1.
+extern volatile uint32_t g_qmx_cdc_in_rearm;
+extern volatile uint32_t g_qmx_cdc_in_rearm_failed;
+
+// An endpoint error event handled after the pipe was already cleared.
+// apply_usb_host_stale_ep_error_tolerant.ps1.
+extern volatile uint32_t g_qmx_usb_stale_ep_error;
+
 void usb_patch_counters_report(void);

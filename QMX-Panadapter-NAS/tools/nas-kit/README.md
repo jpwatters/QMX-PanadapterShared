@@ -23,20 +23,39 @@ bit or drawer section used twice (a clash git cannot see: both sides add a
 different line with the same number). Otherwise it stops as before and changes
 nothing. A rebased build still needs the usual checks before it is marked tested.
 
-* `patches/` - the NAS series (54 patches). It applies to upstream **v2.2.0** as it
-  is (ported 2026-11-18; built, not yet flashed or tested on the Tab5).
+* `patches/` - the NAS series (55 patches). It applies to upstream **v2.4.0** as it
+  is (ported 2026-12-18; built, not yet flashed or tested on the Tab5).
   v1.23.1-NAS was flashed and marked tested on 2026-10-31. v1.20.5-NAS was
   built, flashed and marked tested on 2026-10-23 with the series before it,
   which is in git history and in Shared's kit. `SERIES_BASE` in the script names
   the release the patches were made against. Each build writes the release into
   the README's Version line, the CMake version fallback and the relay README, so
   they name the release they were built on. The ports that needed hand work:
-  * the relay's settings bit is DIRTY_RELAY **169** with DIRTY_WORDS **6** (192
-    bits): upstream's v2.1.2 took 163-168 (spectrum height, FT8/FT4 band hop,
+  * the relay's settings bit is DIRTY_RELAY **173** with DIRTY_WORDS **6** (192
+    bits): upstream's v2.4.0 took 171-172 (CW send speed, keyer restore); v2.3.0 took 169-170 (HamQTH lookup login); v2.1.2 took 163-168 (spectrum height, FT8/FT4 band hop,
     TXCQ period, hop split, WSPR hop stay); v2.0.2 took 161 (RTTY contest) and
     162 (TX subnet interlock); v2.0.0 raised DIRTY_WORDS to 6 itself and took 160 for RTTY
     (earlier: 159 in v1.26.1, 157-158 in v1.24.2, 152-156 in v1.24.1).
-    check_dirty_bits is clean, 22 free - patch 0001;
+    check_dirty_bits is clean, 18 free - patch 0001;
+  * (v2.4.0) upstream took settings bits 171-172, so the relay's is 173
+    (0001); config_io.c now reads the settings through a pointer, so the
+    relay_host / relay_port export lines use c-> (0001); the PSK Reporter
+    and WSPR self-spot tasks keep upstream's heap settings and ask
+    net_is_up() (0040); the FT8 controls line on the web page changed again
+    and the 10-burst test button stays after "Call CQ" (0015). Upstream's
+    new standing patch apply_cdc_acm_in_error_rearm.ps1 needs
+    usb_host_cdc_acm 2.4.1 or later, so the NAS pin in main/idf_component.yml
+    moved from 2.4.0 to 2.4.1 (the version upstream builds with); the other
+    three pins stay. Compile-checked with 2.4.1;
+  * (v2.3.0) upstream's FT8 roster took settings bits 169-170 (HamQTH login),
+    so the relay's is 171, and the config export list gained them on the line
+    where the NAS adds DIRTY_RELAY (0001). Its two new network fetches (LoTW
+    activity list, Wavelog confirmations) ask net_is_up(), Ethernet or Wi-Fi,
+    like the rest (0040);
+  * (v2.2.1) upstream added a "re-call" list line to the FT8 controls on the
+    web page, the same line where the NAS adds its hidden 10-burst test button
+    (0015): a real conflict, so the kit's rebase stopped as it should. The
+    button now sits after "Call CQ" in upstream's new line;
   * (v2.2.0) nothing stopped the series except git am, at 0049 (a README
     patch made on top of 0048): the series rebased onto v2.2.0 without
     conflicts, and the kit now does that by itself (above). Upstream's new CAT
@@ -91,9 +110,12 @@ nothing. A rebased build still needs the usual checks before it is marked tested
     (patch 0015); the "TX locked" refusal sits after upstream's band guard (T48)
     (patch 0029); CMakeLists.txt keeps both upstream's configure-on-commit block
     and the -NAS version block.
-  On v2.2.0 the host harnesses (`tools/run_harnesses.py`) give 70 passed, 4
-  failed (ft8_gap, ft8_piece and ft8_rcvd_hold do not build here, rtty_auto),
-  4 skipped - the same as pristine upstream v2.2.0 in the same environment;
+  On v2.4.0 the host harnesses (`tools/run_harnesses.py`) give 70 passed, 18
+  failed (17 do not build here, most because their gcc line has no -o and
+  the runner cannot find the binary; rtty_auto fails when run), 6 skipped -
+  the same as pristine upstream v2.4.0 in the same environment. (The runner
+  stops with a UnicodeDecodeError when a harness prints non-UTF-8 bytes; it
+  was run with lenient decoding for this count.);
   check_tx_guard, check_unattended_tx, check_dirty_bits, check_web and
   check_webui are clean, and check_docs gives upstream's own two warnings.
   Later patches: **0021** the version fallback, **0022** the front-page README
@@ -126,7 +148,8 @@ nothing. A rebased build still needs the usual checks before it is marked tested
   **0050** "Power on the radio" in the drawer: QMXR-PWR1 over UDP asks the relay to press the button,
   **0052** both on the web page's Misc menu and on /api/cmd,
   **0053** the "TX locked" refusals use upstream's red alert toast (v2.1.0),
-  **0054** the project PDF for v2.1.0-NAS.
+  **0054** SSB transmit audio from the network to the radio's USB sound card (relay TCP 7357, `txaudio=1`; `txaudio_test.py`),
+  **0055** the project PDF for the current release.
 * `doc/` - the source of the project PDF (`project.md`, plus `port-status.txt`
   and `tab5-status.txt`) and its builder. After a new release is built and
   checked, rebuild the PDF from the folder it describes (needs python3 with

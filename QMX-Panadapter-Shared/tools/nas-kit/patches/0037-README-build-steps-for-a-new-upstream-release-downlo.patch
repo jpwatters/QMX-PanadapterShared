@@ -1,7 +1,7 @@
-From a654be54fddc5eba1979a1a45757e4f9232111d9 Mon Sep 17 00:00:00 2001
+From 3316b508bf591f6ea2f146cbadc676fb77cd0435 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 25 Oct 2026 15:00:00 -0500
-Subject: [PATCH 37/54] README: build steps for a new upstream release
+Subject: [PATCH 37/55] README: build steps for a new upstream release
  (download and patch, build and flash, mark tested and publish)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -11,7 +11,7 @@ Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
  1 file changed, 25 insertions(+), 8 deletions(-)
 
 diff --git a/README.md b/README.md
-index 11b7a4a0..217fcfe3 100644
+index 60c1e91d..a832410a 100644
 --- a/README.md
 +++ b/README.md
 @@ -61,20 +61,37 @@ The NAS patches were last ported on 2026-11-15, to upstream v2.0.0 (compile-chec

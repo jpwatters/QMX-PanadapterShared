@@ -1,7 +1,7 @@
-From c04f5f5fc3d9825031c6ff24b27f4f636b58eaa9 Mon Sep 17 00:00:00 2001
+From 8628ce00f1a0eacbfe86d8c688b8bdbee8e73a08 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 15 Nov 2026 08:25:57 -0600
-Subject: [PATCH 45/54] rtty: refuse to transmit while another device has the
+Subject: [PATCH 45/55] rtty: refuse to transmit while another device has the
  transmitter
 
 v2.0.0 adds RTTY transmit. Like FT8/FT4 and WSPR, an RTTY over now refuses
@@ -16,10 +16,10 @@ Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
  1 file changed, 5 insertions(+)
 
 diff --git a/main/rtty_tx.c b/main/rtty_tx.c
-index 3292e3e9..f089bc75 100644
+index 765ae6c9..fb4e0e9d 100644
 --- a/main/rtty_tx.c
 +++ b/main/rtty_tx.c
-@@ -11,6 +11,7 @@
+@@ -16,6 +16,7 @@
  #include "tx_band_guard.h"
  #include "wspr_rx.h"
  #include "cat/cat.h"
@@ -27,7 +27,7 @@ index 3292e3e9..f089bc75 100644
  #include "storage/settings.h"
  #include "ui/ui.h"
  
-@@ -285,6 +286,10 @@ static esp_err_t start_over(char *err, size_t err_len)
+@@ -310,6 +311,10 @@ static esp_err_t start_over(char *err, size_t err_len)
          snprintf(err, err_len, "another transmission holds the radio"); return ESP_ERR_INVALID_STATE;
      }
      if (wspr_rx_running())          { snprintf(err, err_len, "WSPR is running"); return ESP_ERR_INVALID_STATE; }

@@ -1,7 +1,7 @@
-From c078a5c6223f476c5d1d1f97e23928ae8a4679dd Mon Sep 17 00:00:00 2001
+From 02f8d0db86561d8c32035eea2aa12d6a361ef232 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Fri, 16 Oct 2026 08:00:00 -0500
-Subject: [PATCH 26/54] Project PDF for v1.20.0-NAS
+Subject: [PATCH 26/55] Project PDF for v1.20.0-NAS
 
 M5StackTab5QMX+SharedOverNetwork.pdf now describes v1.20.0-NAS: firmware
 base v1.20.0, patch series 0001-0027, listings as diffs against v1.20.0, and

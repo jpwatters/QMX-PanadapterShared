@@ -60,6 +60,14 @@ PATCHES = [
      "redraw and starves USB-CDC, audio and the UAC driver - CAT timeouts and "
      "lost audio whenever the manual or an overlay opens"),
 
+    ("apply_lvgl_port_task_sem_binary.ps1", "repo",
+     "managed_components/espressif__esp_lvgl_port/src/lvgl9/esp_lvgl_port.c",
+     "PATCHED (qmx-panadapter, 2026-12-03) task sem binary",
+     "taskLVGL holds task_init_mux (a mutex) for life, so FreeRTOS never "
+     "drops a priority it inherits on the display lock: one wait by a "
+     "priority-18/23 task leaves taskLVGL there until reboot, starving USB "
+     "audio/CDC on core 0 (WSPR bursts over USB audio cut, 2026-11-30)"),
+
     ("apply_lv_event_chain_guard.ps1", "repo",
      "managed_components/lvgl__lvgl/src/misc/lv_event.c",
      "qmx_lv_event_chain_bad",
@@ -192,6 +200,13 @@ PATCHES = [
      "closing a CDC interface while a URB is in flight abort()s the device, i.e. "
      "a reboot on a busy port"),
 
+    ("apply_cdc_acm_in_error_rearm.ps1", "repo",
+     "managed_components/espressif__usb_host_cdc_acm/cdc_acm_host.c",
+     "QMX_CDC_IN_ERROR_REARM",
+     "after one USB transfer error the driver never polls the CAT IN pipe "
+     "again: every radio reply is lost until the link is torn down - 48 of "
+     "50 WSPR bursts, 2026-12-06"),
+
     ("apply_hcd_bulk_error_recovery.ps1", "idf",
      "components/usb/hcd_dwc.c",
      "PATCHED (qmx-panadapter, 2026-07-16)",
@@ -224,6 +239,12 @@ PATCHES = [
      "PATCHED (qmx-panadapter, T182)",
      "a device unplugged after it was already freed abort()s the device "
      "(T182, hub.c:435 dev_tree_node_dev_gone NOT_FOUND; upstream esp-usb fix)"),
+
+    ("apply_usb_host_stale_ep_error_tolerant.ps1", "idf",
+     "components/usb/usb_host.c",
+     "g_qmx_usb_stale_ep_error",
+     "an endpoint error handled after the CDC IN re-arm already cleared the pipe "
+     "abort()s the device (test build 27, 2026-12-07)"),
 
     ("apply_usb_dwc_hal_chan_error_tolerant.ps1", "idf",
      "components/hal/usb_dwc_hal.c",
@@ -311,9 +332,65 @@ def marker_present(path, marker):
     return " ".join(marker.split()) in squash
 
 
+def stale_component_objects(repo, build_dir):
+    """Objects in <build>/esp-idf/<component> that are OLDER than the
+    managed_components/<component> folder they were compiled from.
+
+    2026-12-06: main moved usb_host_cdc_acm 2.4.0 -> 2.4.1 by deleting the
+    folder and re-fetching. The component manager writes the files with the
+    ARCHIVE's timestamps (2026-09-04), older than the 2.4.0 objects, so ninja
+    rebuilt only cdc_acm_host.c (the standing patch had touched it). The other
+    three objects stayed 2.4.0. 2.4.1 adds a bool to struct cdc_dev_s, so the
+    stale cdc_host_acm_compliant.c read notif.intf_desc 4 bytes off, sent
+    SET_LINE_CODING with a garbage wIndex, and the QMX STALLed every one:
+    no CAT at all, 398 STALLs over three enumerations on bench1. A source
+    timestamp cannot be trusted after a re-fetch; the folder's creation
+    time can."""
+    mc = os.path.join(repo, "managed_components")
+    out = []
+    if not build_dir or not os.path.isdir(mc):
+        return out
+    for name in sorted(os.listdir(mc)):
+        cdir = os.path.join(mc, name)
+        odir = os.path.join(build_dir, "esp-idf", name)
+        if not os.path.isdir(cdir) or not os.path.isdir(odir):
+            continue
+        st = os.stat(cdir)
+        created = getattr(st, "st_birthtime", st.st_ctime)   # ctime = creation on Windows
+        old = 0
+        for dp, _, files in os.walk(odir):
+            for f in files:
+                if f.endswith(".obj") or f.endswith(".o"):
+                    if os.path.getmtime(os.path.join(dp, f)) < created:
+                        old += 1
+        if old:
+            out.append((name, old, odir))
+    return out
+
+
 def main():
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     idf = os.environ.get("IDF_PATH", "")
+
+    build_dir = ""
+    if "--build-dir" in sys.argv:
+        build_dir = sys.argv[sys.argv.index("--build-dir") + 1]
+    stale = stale_component_objects(repo, build_dir)
+    if stale:
+        print("")
+        print("=" * 78)
+        print("check_patches: %d COMPONENT(S) HAVE OBJECTS OLDER THAN THEIR SOURCE FOLDER"
+              " - refusing to build" % len(stale))
+        print("=" * 78)
+        for name, n, odir in stale:
+            print("  %s: %d object(s) predate the re-fetch" % (name, n))
+            print("     fix: delete %s and build again" % odir)
+        print("")
+        print("  A re-fetched component keeps its archive timestamps, so ninja does")
+        print("  not recompile it. A version change then links old and new objects")
+        print("  together (cdc_acm 2.4.1, 2026-12-06: QMX CAT dead).")
+        print("")
+        return 1
 
     missing, absent = [], []
     for script, root, rel, marker, why in PATCHES:

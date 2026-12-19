@@ -1,7 +1,7 @@
-From cc48d8690ee28ae27897e76543d727ca3a4ab782 Mon Sep 17 00:00:00 2001
+From 6768b0cbffcd109e88b282cb0f75ad830cada65a Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Wed, 14 Oct 2026 22:12:27 -0500
-Subject: [PATCH 20/54] Project PDFs and notes: v1.18.0 is the base throughout
+Subject: [PATCH 20/55] Project PDFs and notes: v1.18.0 is the base throughout
 
 The three project PDFs (M5StackTab5QMX+SharedOverNetwork.pdf,
 QMX-Panadapter-Shared.pdf, QMX-Panadapter-SharedViaNAS.pdf) are rebuilt
@@ -31648,7 +31648,7 @@ z^!1gfTsGJ5Pmg?ezY^W+_4Um^Pv`4?C3^e+TmLyr%w)cvujS+Q=fn{bj-mSH^Oaiq
 G*Z%{U8fydq
 
 diff --git a/README.md b/README.md
-index 2840b809..21b76a93 100644
+index f89fbbe6..378919b4 100644
 --- a/README.md
 +++ b/README.md
 @@ -38,7 +38,7 @@ Keeping up with upstream
@@ -31661,7 +31661,7 @@ index 2840b809..21b76a93 100644
  
  
 diff --git a/main/idf_component.yml b/main/idf_component.yml
-index f048e395..252a8e24 100644
+index 1ac9e657..edaccc72 100644
 --- a/main/idf_component.yml
 +++ b/main/idf_component.yml
 @@ -1,6 +1,6 @@
@@ -31673,7 +31673,7 @@ index f048e395..252a8e24 100644
 +# with these pins. A fresh fetch resolved newer ones (cdc_acm 2.4.1, usb_host_hid 1.2.1,
  # esp_codec_dev 1.6.2, mdns 1.14.0) and that build had NO working touch input on
  # the Tab5, while the official binary of the same source had it.
- dependencies:
+ # 2026-12-19 (v2.4.0): usb_host_cdc_acm moved to 2.4.1, the version upstream builds
 diff --git a/tools/nas-relay/README.md b/tools/nas-relay/README.md
 index 3281855a..519e5bf7 100644
 --- a/tools/nas-relay/README.md

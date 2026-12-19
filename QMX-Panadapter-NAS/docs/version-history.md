@@ -4997,3 +4997,158 @@ Commits: `v2.1.1..v2.1.2`.
 **What can key the radio** - no new arming site. Band hopping moves the CQ, auto-answer and auto-work sites to every ticked band; the [unattended-TX inventory](https://github.com/SteffenLav/qmx-panadapter/blob/main/docs/unattended-tx-inventory.md) says so.
 
 Commits: `v2.1.2..v2.2.0`.
+
+### Shipped in v2.2.1 — 2026-12-04
+
+**FT8 Fox/Hound and re-call fixes, the right country for a slashed call, and WSPR that reports every decode.**
+
+- **FT8 Fox/Hound** *(Dan AD8LV)*. The Fox's two-in-one message `c1 RR73; c2 <fox> rpt` is now read as the Fox's, so a report to you inside it is recognised and the Fox's answer resolves. A station counts as a Fox only after it has sent that message. A recalled hound session keeps its hound state. In Guided mode a Fox's row is cyan with FOX in the country column.
+- **Re-calls you can see and cancel** *(Dan AD8LV)*. A station dropped as busy is now also called again when it starts working someone new. Pending re-calls show on the Tab5 (**Re-call if free - tap to cancel**) and in the browser, each with the time left. **Cancel now empties the list** *(Randy N4OPI)*: before, a remembered station could be called again after a Cancel.
+- **Keep calling while the station is busy** (Options, off by default) *(Dan AD8LV)*. With it on, your own pounce keeps calling every cycle until the normal timeout.
+- **FT8 transmit timing** *(Randy N4OPI)*. A burst that can no longer fit its slot is not sent, and a reply that waits for the decoder is never dropped without a trace.
+- **The right country for a slashed call** *(Dan AD8LV)*. `VP2V/WE9G` is Br. Virgin Is., `G0XYZ/W3` is USA and `AD8LV/P` stays USA. The map and the CQ DX check use the same rule, and a call ending in `/QRP` now gets a country.
+- **WSPR reports every decode to wsprnet** *(Bryan N0LUF)*, as WSJT-X does. The rule that held back a call heard only once is gone: over 5568 decodes on the air it never caught a false one. The WSPR page shows "N calls heard".
+- **The screen task no longer keeps a raised priority until the next restart** *(Mark N8MH)*. Once raised, it ran above the USB tasks, and on Mark's station every WSPR burst after that had gaps in its audio.
+- **No restart loop when the Tab5 boots into the FT8 page with Simulation Mode on.** About 1 in 10 Panadapter boots could hit the same memory shortage.
+- **Diagnostic download works on the WSPR page** *(Mark N8MH)*. It failed there with a bare error before.
+- **The browser says "waiting for the spectrum"** when no spectrum has arrived for 2 seconds *(Mark N8MH)*.
+- **rigctld no longer floods the diagnostic log** when a logger such as WaveLogGate polls it *(Dan AD8LV)*.
+- **Docs:** the FT8 chapters match the current behaviour (busy stations, re-calls, columns), and Chrome's "Insecure download blocked" for a download from the Tab5 is explained: choose **Keep**.
+
+**Known, not fixed**
+
+- The two transmit-timing guards have not been triggered on a Tab5. On a busy 20 m band all 10 test bursts went out on time and one QSO completed.
+- The country rule for slashed calls is tested off the device; a live slashed call has not been seen on a Tab5 yet.
+
+**What can key the radio** - no new arming site. A re-call can now also follow a station that starts working someone new, and Cancel clears every pending re-call; the [unattended-TX inventory](https://github.com/SteffenLav/qmx-panadapter/blob/main/docs/unattended-tx-inventory.md) says so.
+
+Commits: `v2.2.0..v2.2.1`.
+
+### Shipped in v2.3.0 — 2026-12-06
+
+**An FT8 Roster for DXCC, States and LoTW users, and a rebuilt FT8 Options window.**
+
+- **FT8/FT4 Roster** *(Dan AD8LV)*. The COUNTRY cell now shows the DXCC state of each station, on the Tab5 and in the browser: **magenta** for a new entity, **orange** text for new on this band, **white** for worked, **grey** for confirmed. It is always on. See [Roster](mkdocs/guide/ft8-rx.md#roster-v230).
+- **Roster window**: FT8 page → **Options** → **Roster**. All of it is off by default.
+    - **Only wanted entities**, where *wanted* is a new entity or one not confirmed, counted over all bands or per band. **Also new calls** adds any call you have never worked.
+    - **LoTW users only** hides a station that has not uploaded to LoTW in the last 6 months. A new entity or a new band is always let through, so a DXpedition that never uploads still shows. The list comes from ARRL once a day, only while the box is ticked.
+    - **RR73 counts as CQ**: with *Show only CQ callers*, a station that just signed off shows too.
+    - **Chase States/provinces** in US, CA, AU, JA, RU, CN, MX and DE. A new State in a worked entity gets a teal cell and its code, for example `USA TX`. The State comes from the call, the grid, your log, callook.info (US) and HamQTH (US, Russia, with your own free login).
+    - A summary shows how many entities you have worked and confirmed, and the state of each download.
+    - The station you are working and anyone calling you are never hidden.
+- **Confirmations** come from your LoTW QSL report or a logger's ADIF export, loaded in the browser under **QSO Logs → DXCC confirmations ↑**, or from your own **Wavelog** server, read at start and every 6 hours. LoTW and paper QSLs count; eQSL counts only if you say so. Only a table of entities is kept on the Tab5, not the file.
+- **The FT8 Options window is rebuilt.** It fills the screen: the four include and exclude filters at the top, Save, Cancel, Sync Time and Roster beside them, and the options in three columns of five rows. See [FT8 Options](mkdocs/guide/ft8-rx.md#3-ft8-options).
+- **JS8 ignores the roster filters.** JS8 stations seldom send CQ, so the filters emptied the Stations list. The COUNTRY colours and *Hide worked-before* stay.
+- **An answer to your CQ found by the second decode pass is answered** *(Dan AD8LV)*. Before, only a re-call followed such a decode. The reply goes out one slot later than for a first-pass decode. A nonstandard call shown as `<...>` in such a decode now resolves.
+- **A resumed partner is called in the right slot** *(Dan AD8LV)*: opposite to the slot they were last heard in, not the one saved when they were dropped.
+- **The more specific prefix names the country** *(Dan AD8LV)*. EC6DX is Balearic Is., KG4ABC stays USA, T32 is E. Kiribati, and IT9 is Italy (Sicily is not a DXCC entity). 9W is West Malaysia.
+- **A browser action the Tab5 could not take now says so** *(Dan AD8LV)*. 16 of 20 browser zooms were dropped while the answer said ok. Zoom is now queued and always applied; help, drawer and the other display actions answer `ok:false` when refused.
+- **Browser Tune works while the display is busy.** Before, every press could answer "display busy - press again".
+- **A long press on BW in the browser zero-beats**, as on the Tab5.
+- **The band-plan slider grabs anywhere on its strip.** A drag at the bottom of the strip moved the spectrum cursor and retuned instead.
+- **WSPR band hopping sends on every band** *(Mark N8MH)*. With some stay and TX settings every burst after the first went out on the same band.
+- **Only the FT8 page hops** *(Mark N8MH)*. A page change at the wrong moment let an FT8 hop retune the radio under the WSPR page.
+- **RTTY opens on the panadapter's band** *(Mark N8MH)*, not the band of the page you just left.
+- **The browser shows "paused"** during a diagnostic download, not a red "reconnecting" *(Mark N8MH)*.
+
+**Known, not fixed**
+
+- The Wavelog pull and the HamQTH lookup are built but have not run against a real Wavelog server or a HamQTH account here.
+- An answer found by the second decode pass, and a resume that changes slot, have not happened on the air yet.
+
+**What can key the radio** - no new arming site. An answer from the second decode pass joins the existing pile-up, which the [unattended-TX inventory](https://github.com/SteffenLav/qmx-panadapter/blob/main/docs/unattended-tx-inventory.md) already covers.
+
+Commits: `v2.2.1..v2.3.0`.
+
+### Shipped in v2.4.0 — 2026-12-19
+
+**New modes, new tools for portable activation, voice messages and a rebuilt Web Radio.**
+
+**A new mode picker**
+
+- **All 12 modes on one screen.** Swipe in from the left edge, tap the left grip, or tap the **MODE:** title of a page, and a wall of tiles opens: one tile per mode, in four colour groups (Operate, Weak signal, Keyboard text, Pictures and charts). One tap opens the mode. A gold dot marks the page you came from. The browser has the same board: click the **MODE:** heading.
+
+**New modes**
+
+- **PSK31 and PSK63**: receive, transmit and log contacts on the digital-text page.
+- **Olivia**: receive, transmit, a mode picker, and logging.
+- **SSTV**: receive Martin, Scottie and Robot 36. Send a generated card or a picture of your own (14 MHz and up). A gallery keeps the pictures.
+- **WeFax**: receive weather charts, with a station list and slant correction.
+- **NavTex**: receive maritime messages on 4209.5 kHz, with channel buttons and a message list.
+
+**Portable activation and spots**
+
+- **Activation window**: one button per kind of place (20 kinds: parks, summits, castles, nature reserves and more), with matching list filters and sortable columns. Close, Self-spot and Start sit together.
+- **Places nearby**: lists the activation places around your grid square, with distance. The list is stored on the SD card per grid square, so it works with no internet. **Delete** removes a stored grid. **Make mine** sets a stored grid as your own.
+- **On air now**: the activators spotted in the last 30 minutes. A tap tunes the radio to the station.
+- **Self-spot**: post your own POTA activation as a spot from the Activation window, from the Tab5 or the browser.
+- **Spot alerts**: enter up to 16 calls or prefixes. You get an alert (no sound) when one of them is spotted or heard.
+- **NCDXF beacons on the spot map**: a new **BCN** tab shows the five beacons that are on air now. A tap on a band tunes the radio to the beacon. A **Beacons** box (off by default) draws all 18 beacon sites on the map.
+- **Grey line on the spot map**: the night side of the world map is shaded, so you can see where the day/night boundary lies.
+- **SelfSpotter owns the board while it is open**: the speaker steps aside so the spot feeds can run. It comes back when you leave.
+
+**Web Radio**
+
+- **It plays only while its window is open.** Closing the window stops the stream.
+- **Two-column window**: search, genres, volume and favourites on the left; now playing and a taller station list on the right.
+- **Ten genre buttons** and **six favourite tiles**.
+- **More stations found**: the list covers both countries when your grid square is near a border, and it includes stations that carry no position.
+- **Search runs when you press the keyboard check mark**, and ignores accents.
+- **320 kbps streams play.**
+
+**Other features**
+
+- **Four SSB voice messages** (CQ, Report, QRZ, 73). You record them on the browser page. SEND plays one to the radio, from the Tab5 or the browser.
+- **FT8/FT4 waterfall**: the last two cycles, on the FT8 page and in the tone picker. Your TX tone is marked.
+- **FT8/FT4 shows two counts**: the stations decoded in the last cycle, and the stations in the list *(Randy N4OPI)*.
+- **WSJT-X UDP output**: sends your decodes and logged QSOs to a program on a PC, such as GridTracker or JTAlert. You set the PC address and port in the drawer.
+- **RX audio recorder**: records the received audio to a WAV file on the SD card.
+- **WSPR reports every decode to PSK Reporter**, not only to WSPRnet.
+- **Hold band** and **Next band** buttons for FT8/FT4 and WSPR band hopping. Hold stays on the band. Next goes at the next slot *(Mark N8MH)*.
+- **Radio menus no longer time out and no longer refuse a key.** Use a dummy load when you run a tool that transmits.
+- **CW page**: a Clear button for the decoded text *(Mark N8MH)*, a keyboard send speed that is separate from the paddle speed, and a reference button that reads **Ref:** because it holds SOTA, WWFF and other references too.
+- **Name, QTH and Remarks** fields in the Tab5 log window.
+- **Drawer order**: Activation, Log, Callsign and grid square, Web Radio.
+- **Browser pages and controls** for the new modes, Self-spot, Places nearby, On air now and WSJT-X UDP.
+
+**Fixes: transmit and decode**
+
+- **A tone move during an FT8 QSO** now applies to the report it was made for. Before, the first message after the move still used the old tone.
+- **Transmit audio is keyed again** when the radio drops back to receive.
+- **WSPR shows SWR TRIP on the TX button** and a tap clears it *(Bryan N0LUF, Mark N8MH)*. Before, the page counted down while every transmission was refused.
+- **WSPR no longer decodes your own second burst** *(Bryan N0LUF)*. It no longer shows a false dial mismatch after a hop *(Mark N8MH)* and repaints the spot list after TX.
+- **With no radio connected, FT8 and WSPR say "no radio"** instead of counting down *(Mark N8MH)*.
+- **SSTV finds the sync pulse again** after the audio drops out, and ends the picture when the signal goes.
+
+**Fixes: USB, radio and stability**
+
+- **Receive audio restarts** by itself if the stream stops *(Mark N8MH)*.
+- **CAT recovers** after a USB transfer error, without a restart *(Mark N8MH)*.
+- **The radio is set to 2 USB serial ports** when it connects, which the radio menus need.
+- **CAT polling pauses** while a radio menu is open, so the menu does not compete with it.
+- **More free internal memory**: buffers that are not time-critical moved to PSRAM.
+- **The update window no longer opens by itself** from a false touch at the bottom edge of the screen.
+
+**Fixes: display, browser and logging**
+
+- **USA, Alaska or Hawaii is picked from the grid square**, so a station in Alaska is not shown as California.
+- **The spot lane shows only spots on the displayed band.**
+- **The FT8 list keeps the last good table** when the browser read times out. Before, the list went blank for one refresh.
+- **A large tune re-frames a still display**: when the new frequency lies outside the frozen view, the view moves to it.
+- **A mouse that reports a keyboard** no longer hides the on-screen keyboard *(Peter WK8S)*.
+- **No text selection on touch screens** in the browser.
+- **The Flat Spectrum keyboard shortcut is saved**, as the drawer and the browser do. The F key does nothing while you type.
+- **The diagnostic log is saved to the SD card** at boot.
+
+**Built, not proven on air**
+
+- PSK31, PSK63 and Olivia transmit: no distant station has confirmed copy.
+- NavTex has not decoded a real message here.
+- Self-spot has not run against the real POTA service.
+- WSJT-X UDP has not run against GridTracker or JTAlert.
+- The Wavelog live link has not run against a real Wavelog server.
+- Voice messages: level and quality on air are not judged.
+
+**What can key the radio** - SSTV adds two arming sites, the Tab5 panel and the browser. Each sends one picture after you press the button. Voice messages send on the SEND button only. See the [unattended-TX inventory](https://github.com/SteffenLav/qmx-panadapter/blob/main/docs/unattended-tx-inventory.md).
+
+Commits: `v2.3.0..v2.4.0`.

@@ -149,7 +149,7 @@ It uses the ESP-IDF in `~/esp/esp-idf` (v5.4.4) and an installed PowerShell
 own Python out of ESP-IDF's way, applies and checks all patches, builds, and
 does a normal flash (settings kept). Logs go to `build/mac-build-flash.log`.
 The firmware reports itself as the release it is based on plus `-NAS`, e.g.
-`v2.2.0-NAS`.
+`v2.4.0-NAS`.
 
 ## 3. PC software on QMX port 3 (optional)
 
@@ -334,6 +334,21 @@ changes.
   radio; it controls the QMX on serial port 3 (7356). One listener at a time.
   Change the port with `--iq-listen-port N`, `0` turns it off. If DSM's firewall
   is on, allow TCP 7357.
+
+* **SSB transmit audio over the network (TCP 7357, `txaudio=1`):** a 7357
+  client whose HELLO says `tx=1` may also *send* audio: `TXA_OPEN`, then
+  `TXA_DATA` frames of int16 48 kHz mono, then `TXA_CLOSE`. The relay opens the
+  QMX's USB sound-card **playback** stream (the same device WSJT-X would play
+  into when the radio is on a PC) and plays the audio on it, converted to the
+  radio's 24-bit stereo format; up to 400 ms is buffered and silence fills any
+  gap. With the radio in SSB mode and **SSB menu > Input = USB** (or Auto), that
+  audio is what goes on the air - the radio applies no AGC or compression, so
+  send it at full scale. PTT stays on CAT: the client sends `TX;` / `RX;` on
+  serial port 3 (7356) as before. The relay's HELLO reply carries `txaudio=1`
+  only when the radio exposes a playback stream and the client said `tx=1`.
+  `txaudio_test.py --host NAS --tone 1000 --seconds 5` keys the radio on port 3
+  and sends a 1 kHz tone (dummy load first); `--wav file.wav` sends a recording;
+  `--no-key` sends audio without keying. An old relay simply omits `txaudio=1`.
 
 * **One transmitter at a time:** while the Mac's TCI bridge is connected (a TCI
   program such as WS is using the radio), the transmitter is the Mac's: the

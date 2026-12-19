@@ -1,7 +1,7 @@
-From 029f1735d48d980e837095d290d0860ada4c0a3c Mon Sep 17 00:00:00 2001
+From 50dd7dfc51d019aed77d6659596b129e065d9aaf Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 25 Oct 2026 16:00:00 -0500
-Subject: [PATCH 38/54] web: Radio source window with Find NAS, like the Tab5's
+Subject: [PATCH 38/55] web: Radio source window with Find NAS, like the Tab5's
  drawer
 
 The web page's "Radio source" entry only offered a prompt for typing the
@@ -30,7 +30,7 @@ Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
  3 files changed, 174 insertions(+), 15 deletions(-)
 
 diff --git a/README.md b/README.md
-index 217fcfe3..91985de5 100644
+index a832410a..6b0a3e67 100644
 --- a/README.md
 +++ b/README.md
 @@ -29,7 +29,7 @@ The NAS patches were last ported on 2026-11-15, to upstream v2.0.0 (compile-chec
@@ -43,10 +43,10 @@ index 217fcfe3..91985de5 100644
  * Automatic reconnect: the stream resumes on its own after the QMX is powered off and on. Tested.
  * Live spectrum on the web page. Tested.
 diff --git a/main/net/webserver.c b/main/net/webserver.c
-index de7444e1..63372164 100644
+index 8585be71..ae279a88 100644
 --- a/main/net/webserver.c
 +++ b/main/net/webserver.c
-@@ -6365,6 +6365,79 @@ static esp_err_t relay_post_handler(httpd_req_t *req)
+@@ -6913,6 +6913,79 @@ static esp_err_t relay_post_handler(httpd_req_t *req)
      return relay_get_handler(req);
  }
  
@@ -126,20 +126,20 @@ index de7444e1..63372164 100644
  static const httpd_uri_t uri_relay_get = {
      .uri = "/api/relay", .method = HTTP_GET, .handler = relay_get_handler,
  };
-@@ -10595,6 +10668,8 @@ esp_err_t webserver_start(void)
+@@ -11356,6 +11429,8 @@ esp_err_t webserver_start(void)
      reg(&uri_eqsl_creds);
      reg(&uri_relay_get);    // network radio (QMX on a NAS)
      reg(&uri_relay_post);
 +    reg(&uri_relay_find_get);
 +    reg(&uri_relay_find_post);
      reg(&uri_qrz_lookup_creds);
+     reg(&uri_hamqth_creds);
      reg(&uri_eqsl_upload);
-     reg(&uri_cloudlog_creds);
 diff --git a/main/net/www/index.html b/main/net/www/index.html
-index 45e59210..d5e31221 100644
+index 07dc14d6..aa281ec6 100644
 --- a/main/net/www/index.html
 +++ b/main/net/www/index.html
-@@ -2155,6 +2155,33 @@
+@@ -2342,6 +2342,33 @@
      </div>
    </div>
  
@@ -173,7 +173,7 @@ index 45e59210..d5e31221 100644
    <div id="mem-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.72); z-index:1000;">
      <!-- max-height + an inner scroll box: with 32 slots the card ran off the
           bottom of the window and the last rows could not be reached at all. -->
-@@ -8324,27 +8351,84 @@ function paintPaused(on) {
+@@ -9011,27 +9038,84 @@ function paintPaused(on) {
  }
  /* Network radio - the QMX plugged into a NAS, reached over TCP through
     tools/nas-relay on the NAS. Blank host = QMX on the Tab5's USB port. */

@@ -3,6 +3,8 @@
 # with these pins. A fresh fetch resolved newer ones (cdc_acm 2.4.1, usb_host_hid 1.2.1,
 # esp_codec_dev 1.6.2, mdns 1.14.0) and that build had NO working touch input on
 # the Tab5, while the official binary of the same source had it.
+# 2026-12-19 (v2.4.0): usb_host_cdc_acm moved to 2.4.1, the version upstream builds
+# with since 2026-12-06; its new standing patch needs 2.4.1's in_xfer_cb() (2.4.0 lacks it).
 dependencies:
   idf:
     version: ">=5.4.0"
@@ -13,7 +15,7 @@ dependencies:
   espressif/esp_codec_dev: "1.5.11"     # network-radio: pinned, see note above
   espressif/esp_lvgl_port: "~2.5.0"
 
-  espressif/usb_host_cdc_acm: "2.4.0"   # network-radio: pinned
+  espressif/usb_host_cdc_acm: "2.4.1"   # network-radio: pinned; 2.4.1 since v2.4.0 (upstream's apply_cdc_acm_in_error_rearm.ps1 needs it)
   espressif/usb_host_uac: "^1.4.0"
   espressif/usb_host_hid: "1.2.0"       # network-radio: pinned
 

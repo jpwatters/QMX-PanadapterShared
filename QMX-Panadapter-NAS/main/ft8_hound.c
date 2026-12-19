@@ -1,6 +1,7 @@
 // FT8 Hound (DXpedition) decision logic - see ft8_hound.h for the protocol and
 // for why the Fox side is impossible on this radio.
 
+#include "esp_attr.h"   // EXT_RAM_BSS_ATTR
 #include "ft8_hound.h"
 #include "ft8_tx.h"
 #include "ft8_qso.h"          // ft8_qso_state_t - for ft8_hound_hint()
@@ -24,10 +25,10 @@ static bool s_auto_started;
 
 ft8_hound_mode_t ft8_hound_mode(void)
 {
-    qmx_settings_t s;
-    settings_load_all(&s);
-    if (s.hound_mode > (uint8_t)FT8_HOUND_AUTO) return FT8_HOUND_AUTO;
-    return (ft8_hound_mode_t)s.hound_mode;
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
+    if (s->hound_mode > (uint8_t)FT8_HOUND_AUTO) return FT8_HOUND_AUTO;
+    return (ft8_hound_mode_t)s->hound_mode;
 }
 
 // Is this message text a plain CQ (with or without a modifier - "CQ", "CQ DX",
@@ -76,6 +77,7 @@ static bool text_is_working_someone(const char *t)
 #define FOX_ADDR_MAX        3    // distinct addressees remembered per candidate
 #define FOX_QUEUE_MIN_ADDR  2    // ...and how many make it a queue
 #define FOX_WINDOW_SEC      240  // forget everything older than this
+#define FOX_FORM_WINDOW_SEC 600  // a compound message this recent proves a Fox
 
 typedef struct {
     char    call[FT8_CALL_MAX_LEN];
@@ -84,7 +86,7 @@ typedef struct {
     int64_t last_ts;
 } fox_cand_t;
 
-static fox_cand_t s_cands[FOX_CAND_MAX];
+static EXT_RAM_BSS_ATTR fox_cand_t s_cands[FOX_CAND_MAX];
 
 // Note that `de` was heard working `to`. Called for every low-frequency station
 // on every tick; cheap, and only ever grows a tiny table.
@@ -144,6 +146,16 @@ static bool msg_to_de(const char *t, char *to, size_t to_sz, char *de, size_t de
     if (l1 == 0 || l1 >= to_sz || l2 == 0 || l2 >= de_sz) return false;
     memcpy(to, t, l1); to[l1] = '\0';
     memcpy(de, sp1 + 1, l2); de[l2] = '\0';
+    /* A hashed call arrives as "<TO9W>"; the row is keyed on the bare call
+     * (ft8_screen_extract_call strips the brackets). Without this the
+     * sender check below never matched a hashed sender - and a Fox's
+     * compound message, stored as "K2BB <TO9W> +03", is always hashed
+     * (issue #31). */
+    size_t l = strlen(de);
+    if (l >= 2 && de[0] == '<' && de[l - 1] == '>') {
+        memmove(de, de + 1, l - 2);
+        de[l - 2] = '\0';
+    }
     return true;
 }
 
@@ -179,7 +191,17 @@ bool ft8_hound_looks_like_fox(const ft8_call_t *c)
     if (c->heard_count < 2) return false;
     // And the test that actually means something: is it working a QUEUE? See
     // fox_note_working() for why nothing weaker will do.
-    return fox_has_queue(c->call, (int64_t)time(NULL));
+    const int64_t now = (int64_t)time(NULL);
+    if (!fox_has_queue(c->call, now)) return false;
+    /* ⛔ AND HAS IT SENT THE FOX'S OWN MESSAGE? A queue below 1000 Hz was not
+     * enough: on 7.074 it flagged AB4KK and NP3RK, ordinary stations running a
+     * pile, and Automatic would have chased them over a real Fox (issue #26.3,
+     * Dan AD8LV, 2026-12-01). TO9W, the DX he worked that night, also passed it
+     * and was not running Fox/Hound. Only a WSJT-X Fox sends the compound
+     * "c1 RR73; c2 <fox> rpt", and it sends it whenever two or more hounds are
+     * queued - i.e. whenever there is a pileup to join. Ten minutes covers a
+     * Fox whose queue drops to one for a while. */
+    return c->fox_form_utc > 0 && now - c->fox_form_utc <= FOX_FORM_WINDOW_SEC;
 }
 
 const ft8_call_t *ft8_hound_find_fox(const ft8_call_t *list, int n, int64_t slot_sec)
@@ -211,9 +233,9 @@ void ft8_hound_tick(int64_t slot_sec)
     if (st != FT8_QSO_IDLE) return;
     s_auto_started = false;
 
-    qmx_settings_t qs;
-    settings_load_all(&qs);
-    if (!qs.my_callsign[0] || !qs.my_grid[0]) return;   // cannot transmit without identity
+    SETTINGS_ON_HEAP(qs);
+    settings_load_all(qs);
+    if (!qs->my_callsign[0] || !qs->my_grid[0]) return;   // cannot transmit without identity
 
     // 11 KB on the stack, which is only safe because this runs on the decode
     // task's 64 KB stack - the same reason ft8_robot_tick() can do it. Do NOT

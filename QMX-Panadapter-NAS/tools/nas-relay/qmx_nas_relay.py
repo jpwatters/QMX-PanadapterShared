@@ -60,6 +60,20 @@ Wire format (QMXR/1): every frame = 4-byte header + payload
                     the Mac's TCI program, has the transmitter) the relay drops
                     the Tab5's TX;/TA and refuses its TX_SCHED, and the Tab5
                     shows "TX locked: Another Device has the transmitter".
+  Transmit audio ("txaudio=1", port 7357 clients whose HELLO says tx=1):
+    client -> relay : TXA_OPEN  u8 ver=1, u8 ch (1 = mono), u16 reserved
+    relay -> client : TXA_STATUS u8 ok [+ reason]; also 0 unsolicited if the
+                      USB audio-out goes away
+    client -> relay : TXA_DATA  int16 LE 48 kHz mono samples (any length,
+                      10 ms = 960 bytes is the natural frame). The relay
+                      converts to the QMX's USB-audio playback format (stereo
+                      24-bit) and plays it on the radio's USB sound card -
+                      the SSB "Input = USB" source. Up to TXA_RING_MS is
+                      buffered; silence is played when the client is late.
+    client -> relay : TXA_CLOSE
+    PTT is NOT in these frames: the client keys the radio with CAT TX;/RX;
+    on serial port 3 (TCP 7356) exactly as before, and sets the radio's SSB
+    input source to USB (SSB menu > Input, or the SS CAT command).
 
 The relay only answers the Tab5's HELLO after it has opened the QMX, and it
 closes the connection as soon as the QMX goes away, so for the Tab5 an open
@@ -98,6 +112,10 @@ PROTO_HELLO, PROTO_IQ, PROTO_CAT, PROTO_PING = 1, 2, 3, 4
 PROTO_TERM_OPEN, PROTO_TERM_STATUS, PROTO_TERM_DATA, PROTO_TERM_CLOSE = 5, 6, 7, 8
 PROTO_TX_SCHED, PROTO_TX_ABORT, PROTO_TX_DONE = 9, 10, 11
 PROTO_TX_LOCK = 12
+PROTO_TXA_OPEN, PROTO_TXA_STATUS, PROTO_TXA_DATA, PROTO_TXA_CLOSE = 13, 14, 15, 16
+TXA_RING_MS = 400            # TX audio buffered ahead of the USB (then the oldest is dropped)
+TXA_PREFILL_MS = 60          # audio in hand before the first USB packet goes out
+TXA_ISO_TRANSFERS = 4        # OUT transfers in flight (x ISO_PACKETS ms each)
 TX_SCHED_HDR = struct.Struct("<BBHI")
 TX_DONE_FMT = struct.Struct("<BHIi")
 HDR = struct.Struct("<BBH")
@@ -148,6 +166,76 @@ def to_s16(raw: bytes, subframe: int) -> bytes:
 # Radio backends
 # ---------------------------------------------------------------------------
 
+class TxAudioRing:
+    """Transmit audio on its way to the QMX's USB sound card. Clients send
+    int16 LE 48 kHz mono; the ring holds it converted to the radio's own
+    playback format (channels x subframe bytes per frame) so the USB
+    completion callback only has to copy. Bounded: when a client runs ahead by
+    more than TXA_RING_MS the oldest audio is dropped (and counted); when it
+    falls behind, pull() pads with silence (and counts that too). The first
+    USB packets wait for TXA_PREFILL_MS so a burst of network jitter at the
+    start of an over does not become a stutter on the air."""
+
+    def __init__(self, channels: int, subframe: int, rate: int = SAMPLE_RATE):
+        self.ch, self.sub = max(1, channels), subframe
+        self.frame_bytes = self.ch * self.sub
+        self.max_bytes = rate * TXA_RING_MS // 1000 * self.frame_bytes
+        self.prefill = rate * TXA_PREFILL_MS // 1000 * self.frame_bytes
+        self.buf = bytearray()
+        self.lock = threading.Lock()
+        self.primed = False
+        self.overrun = self.underrun = 0      # frames dropped / silence frames played
+        self.fed = 0                          # frames accepted
+
+    def feed_s16_mono(self, s16: bytes):
+        n = len(s16) // 2
+        if not n:
+            return
+        if self.sub == 2:
+            mono = s16[: n * 2]
+        else:
+            # 16 -> 24 (or 32) bit: the s16 becomes the top two bytes.
+            out = bytearray(n * self.sub)
+            out[self.sub - 2::self.sub] = s16[0:n * 2:2]
+            out[self.sub - 1::self.sub] = s16[1:n * 2:2]
+            mono = bytes(out)
+        if self.ch == 1:
+            dev = mono
+        else:
+            # Same sample on every channel (the QMX takes its SSB audio from the
+            # left/first channel; a mono device image is the safe choice).
+            fb = self.sub
+            per = [mono[i * fb:(i + 1) * fb] for i in range(n)]
+            dev = b"".join(f * self.ch for f in per)
+        with self.lock:
+            self.buf += dev
+            self.fed += n
+            excess = len(self.buf) - self.max_bytes
+            if excess > 0:
+                excess -= excess % self.frame_bytes
+                del self.buf[:excess]
+                self.overrun += excess // self.frame_bytes
+
+    def pull(self, nbytes: int) -> bytes:
+        with self.lock:
+            if not self.primed:
+                if len(self.buf) < self.prefill:
+                    self.underrun += nbytes // self.frame_bytes
+                    return bytes(nbytes)
+                self.primed = True
+            have = min(nbytes, len(self.buf))
+            out = bytes(self.buf[:have])
+            del self.buf[:have]
+        if have < nbytes:
+            self.underrun += (nbytes - have) // self.frame_bytes
+            out += bytes(nbytes - have)
+        return out
+
+    def stats(self) -> str:
+        return "fed %d frames, %d dropped (client ahead), %d silence frames (client late)" % (
+            self.fed, self.overrun, self.underrun)
+
+
 class RadioGone(Exception):
     pass
 
@@ -172,6 +260,105 @@ class QmxUsb:
         self.cdc_ports = []          # [(comm_if, data_if, bulk_in, bulk_out)] in interface order
         # Extra serial ports, by index into cdc_ports: 1 = port 2 (terminal), 2 = port 3 (PC).
         self.extra: dict[int, dict] = {}
+        self.aud_out = None          # audio OUT candidate from discover_qmx()
+        self.txa = None              # {"ring","if","alt","ep","pkt","transfers"} while TX audio is open
+
+    # -- transmit audio (host -> QMX USB sound card) ----------------------
+    def tx_audio_available(self):
+        """(ok, reason): can TX audio be opened on this radio?"""
+        if self.aud_out is None:
+            return False, "the radio's USB sound card has no playback (audio OUT) stream"
+        return True, ""
+
+    def tx_audio_open(self):
+        """Claim the playback streaming interface and start feeding it from a
+        TxAudioRing (silence until the client sends audio). Returns (ok, reason)."""
+        ok, why = self.tx_audio_available()
+        if not ok:
+            return False, why
+        if self.txa:
+            return True, ""
+        usb1 = self.usb1
+        as_if, alt, ep, mps, ch, subframe, bits, rates = self.aud_out
+        pkt = SAMPLE_RATE // 1000 * ch * subframe        # one millisecond of audio per packet
+        if pkt > mps:
+            return False, "USB packet of %d bytes exceeds the endpoint's %d" % (pkt, mps)
+        txa = {"ring": TxAudioRing(ch, subframe), "if": as_if, "alt": alt, "ep": ep,
+               "pkt": pkt, "transfers": [], "claimed": False}
+        try:
+            if as_if not in self.claimed:
+                self.h.claimInterface(as_if)
+                txa["claimed"] = True
+            self.h.setInterfaceAltSetting(as_if, alt)
+            try:
+                self.h.controlWrite(0x22, 0x01, 0x0100, ep, SAMPLE_RATE.to_bytes(3, "little"), timeout=500)
+            except usb1.USBError as e:
+                log.info("TX audio sample-rate SET_CUR not accepted (%s) - device default used", e)
+        except usb1.USBErrorBusy:
+            self._txa_release(txa)
+            return False, "the radio's USB audio playback is in use by another program on the NAS"
+        except usb1.USBError as e:
+            self._txa_release(txa)
+            return False, "USB audio playback setup failed: %s" % e
+        self.txa = txa
+        for _ in range(TXA_ISO_TRANSFERS):
+            t = self.h.getTransfer(iso_packets=ISO_PACKETS)
+            t.setIsochronous(ep, txa["ring"].pull(ISO_PACKETS * pkt), callback=self._txa_cb)
+            t.submit()
+            txa["transfers"].append(t)
+        log.info("TX audio open: if%d alt%d EP 0x%02x %dch %d-bit, %d B/ms", as_if, alt, ep, ch, bits, pkt)
+        return True, ""
+
+    def _txa_cb(self, t):
+        usb1 = self.usb1
+        txa = self.txa
+        st = t.getStatus()
+        if st == usb1.TRANSFER_NO_DEVICE:
+            self._gone()
+            return
+        if st == usb1.TRANSFER_CANCELLED or not txa or not self.running:
+            return
+        try:
+            t.setIsochronous(txa["ep"], txa["ring"].pull(ISO_PACKETS * txa["pkt"]), callback=self._txa_cb)
+            t.submit()
+        except usb1.USBError as e:
+            log.warning("TX audio resubmit failed: %s", e)
+            self._gone()
+
+    def tx_audio_feed(self, s16_mono: bytes):
+        if self.txa:
+            self.txa["ring"].feed_s16_mono(s16_mono)
+
+    def tx_audio_close(self):
+        txa, self.txa = self.txa, None
+        if not txa:
+            return
+        for t in txa["transfers"]:
+            try:
+                if t.isSubmitted():
+                    t.cancel()
+            except Exception:
+                pass
+        deadline = time.time() + 1.0
+        while time.time() < deadline and any(_submitted(t) for t in txa["transfers"]):
+            time.sleep(0.02)
+        txa["transfers"] = []
+        self._txa_release(txa)
+        log.info("TX audio closed: %s", txa["ring"].stats())
+
+    def _txa_release(self, txa):
+        if not self.h:
+            return
+        try:
+            self.h.setInterfaceAltSetting(txa["if"], 0)
+        except Exception:
+            pass
+        if txa.get("claimed"):
+            try:
+                self.h.releaseInterface(txa["if"])
+            except Exception:
+                pass
+            txa["claimed"] = False
 
     # -- descriptor discovery --------------------------------------------
     def _discover(self, dev):
@@ -185,7 +372,7 @@ class QmxUsb:
             raise RadioGone("QMX (%04x:%04x) not found on the NAS USB bus" % (self.vid, self.pid))
         self.h = h
         dev = h.getDevice()
-        self.cdc_ports, uac2, aud = self._discover(dev)
+        self.cdc_ports, uac2, aud, self.aud_out = self._discover(dev)
         if not self.cdc_ports or aud is None:
             self.close()
             raise RadioGone("QMX descriptors not recognised (CAT=%s audio=%s)" % (self.cdc_ports, aud))
@@ -433,6 +620,7 @@ class QmxUsb:
 
     def close(self):
         self.running = False
+        self.tx_audio_close()
         for st in self.extra.values():
             st["cb"] = None
             self.transfers += st["transfers"]
@@ -507,7 +695,8 @@ def discover_qmx(config):
     usbfs shim objects). Returns (cdc_ports, uac2, best audio-in candidate)."""
     comms, datas = [], []
     uac2 = False
-    best = None   # (iface, alt, ep, mps, channels, subframe, bits, rates)
+    best = None   # (iface, alt, ep, mps, channels, subframe, bits, rates)   audio IN  (I/Q)
+    best_out = None   # same tuple for the audio OUT (host -> radio) stream, if any
     for iface in config:
         for s in iface:
             cls, sub, num, alt = s.getClass(), s.getSubClass(), s.getNumber(), s.getAlternateSetting()
@@ -529,7 +718,9 @@ def discover_qmx(config):
             elif cls == 0x01 and sub == 0x02 and alt > 0:
                 iso_in = [ep for ep in s
                           if (ep.getAddress() & 0x80) and (ep.getAttributes() & 3) == 1]
-                if not iso_in:
+                iso_out = [ep for ep in s
+                           if not (ep.getAddress() & 0x80) and (ep.getAttributes() & 3) == 1]
+                if not iso_in and not iso_out:
                     continue
                 ch, subframe, bits, rates = 2, 3, 24, []
                 for d in _split_descs(s.getExtra()):
@@ -544,6 +735,12 @@ def discover_qmx(config):
                     # UAC2 AS_GENERAL carries bNrChannels at offset 10
                     elif len(d) >= 11 and d[1] == 0x24 and d[2] == 0x01 and d[0] == 16:
                         ch = d[10]
+                if iso_out and not iso_in:
+                    ep = iso_out[0]
+                    cand = (num, alt, ep.getAddress(), ep.getMaxPacketSize() & 0x7FF, ch, subframe, bits, rates)
+                    if best_out is None or (ch == 2 and best_out[4] != 2):
+                        best_out = cand
+                    continue
                 ep = iso_in[0]
                 cand = (num, alt, ep.getAddress(), ep.getMaxPacketSize() & 0x7FF, ch, subframe, bits, rates)
                 # Prefer stereo; the QMX's RX/I-Q stream is the stereo IN one.
@@ -557,7 +754,7 @@ def discover_qmx(config):
     ports = []
     for i, (dnum, bin_, bout) in enumerate(datas):
         ports.append((comms[i] if i < len(comms) else None, dnum, bin_, bout))
-    return ports, uac2, best
+    return ports, uac2, best, best_out
 
 
 # ---------------------------------------------------------------------------
@@ -850,6 +1047,23 @@ class UsbfsDevice:
             urb.iso_frame_desc[k].length = mps
         self._submit(urb, buf, callback)
 
+    def submit_iso_out(self, ep, npackets, pkt, data: bytes, callback):
+        """Isochronous OUT: npackets packets of pkt bytes each, filled from data."""
+        T = iso_urb_type(npackets)
+        buf = ctypes.create_string_buffer(npackets * pkt)
+        ctypes.memmove(buf, data, min(len(data), npackets * pkt))
+        urb = T()
+        urb.type, urb.endpoint, urb.flags = URB_TYPE_ISO, ep, URB_ISO_ASAP
+        urb.buffer, urb.buffer_length, urb.number_of_packets = ctypes.addressof(buf), npackets * pkt, npackets
+        for k in range(npackets):
+            urb.iso_frame_desc[k].length = pkt
+        self._submit(urb, buf, callback)
+
+    def resubmit_iso_out(self, urb, buf, data: bytes, callback):
+        if self.running and not self.gone:
+            ctypes.memmove(buf, data, min(len(data), urb.buffer_length))
+            self.resubmit(urb, buf, callback)
+
     def _submit(self, urb, buf, callback):
         addr = ctypes.addressof(urb)
         with self.lock:
@@ -958,6 +1172,87 @@ class UsbfsQmx:
         self.cdc_ports = []
         self.extra: dict[int, dict] = {}
         self.as_if = None
+        self.aud_out = None
+        self.txa = None
+
+    # -- transmit audio (host -> QMX USB sound card), usbfs flavour ----------
+    def tx_audio_available(self):
+        if self.aud_out is None:
+            return False, "the radio's USB sound card has no playback (audio OUT) stream"
+        return True, ""
+
+    def tx_audio_open(self):
+        ok, why = self.tx_audio_available()
+        if not ok:
+            return False, why
+        if self.txa:
+            return True, ""
+        as_if, alt, ep, mps, ch, subframe, bits, rates = self.aud_out
+        pkt = SAMPLE_RATE // 1000 * ch * subframe
+        if pkt > mps:
+            return False, "USB packet of %d bytes exceeds the endpoint's %d" % (pkt, mps)
+        txa = {"ring": TxAudioRing(ch, subframe), "if": as_if, "alt": alt, "ep": ep,
+               "pkt": pkt, "claimed": False}
+        try:
+            if as_if not in self.claimed:
+                self.dev.claim(as_if)
+                txa["claimed"] = True
+            self.dev.set_altsetting(as_if, alt)
+            try:
+                self.dev.control_write(0x22, 0x01, 0x0100, ep, SAMPLE_RATE.to_bytes(3, "little"))
+            except UsbfsError as e:
+                log.info("TX audio sample-rate SET_CUR not accepted (%s) - device default used", e)
+        except UsbfsError as e:
+            self._txa_release(txa)
+            if e.errno == errno.EBUSY:
+                return False, "the radio's USB audio playback is in use by another program on the NAS"
+            return False, "USB audio playback setup failed: %s" % e
+        self.txa = txa
+        try:
+            for _ in range(TXA_ISO_TRANSFERS):
+                self.dev.submit_iso_out(ep, ISO_PACKETS, pkt, txa["ring"].pull(ISO_PACKETS * pkt), self._txa_cb)
+        except UsbfsError as e:
+            self.txa = None
+            self._txa_release(txa)
+            return False, "USB audio playback submit failed: %s" % e
+        log.info("TX audio open: if%d alt%d EP 0x%02x %dch %d-bit, %d B/ms", as_if, alt, ep, ch, bits, pkt)
+        return True, ""
+
+    def _txa_cb(self, urb, buf):
+        txa = self.txa
+        if not self._status_ok(urb) or not txa or not self.running:
+            return
+        try:
+            self.dev.resubmit_iso_out(urb, buf, txa["ring"].pull(urb.buffer_length), self._txa_cb)
+        except UsbfsError as e:
+            log.warning("TX audio resubmit failed: %s", e)
+            self._gone()
+
+    def tx_audio_feed(self, s16_mono: bytes):
+        if self.txa:
+            self.txa["ring"].feed_s16_mono(s16_mono)
+
+    def tx_audio_close(self):
+        txa, self.txa = self.txa, None
+        if not txa or not self.dev:
+            return
+        self.dev.discard_all(callbacks=(self._txa_cb,))
+        deadline = time.time() + 1.0
+        while time.time() < deadline and self.dev.outstanding(callbacks=(self._txa_cb,)):
+            time.sleep(0.02)
+        self._txa_release(txa)
+        log.info("TX audio closed: %s", txa["ring"].stats())
+
+    def _txa_release(self, txa):
+        if not self.dev or self.dev.gone:
+            return
+        try:
+            self.dev.set_altsetting(txa["if"], 0)
+        except UsbfsError:
+            pass
+        if txa.get("claimed"):
+            self.dev.release(txa["if"])
+            txa["claimed"] = False
 
     def open(self):
         found = usbfs_find_device(self.vid, self.pid)
@@ -972,7 +1267,7 @@ class UsbfsQmx:
             raise RadioGone("cannot open %s: %s" % (path, e))
         self.dev.on_gone = self._gone
         cfg = usbfs_parse_config(self.dev.read_descriptors())
-        self.cdc_ports, uac2, aud = discover_qmx(cfg)
+        self.cdc_ports, uac2, aud, self.aud_out = discover_qmx(cfg)
         if not self.cdc_ports or aud is None:
             self.close()
             raise RadioGone("QMX descriptors not recognised (CAT=%s audio=%s)" % (self.cdc_ports, aud))
@@ -1155,6 +1450,7 @@ class UsbfsQmx:
             log.warning("CAT write: %s", e)
 
     def close(self):
+        self.tx_audio_close()
         self.running = False
         dev, self.dev = self.dev, None
         if not dev:
@@ -1212,6 +1508,41 @@ class FakeRadio:
         self.running = True
         threading.Thread(target=self._gen, daemon=True).start()
         log.info("FAKE radio: synthetic I/Q tone at +3000 Hz, CAT emulator")
+
+    # TX audio: nothing to play it on; count it and report a peak once a second.
+    def tx_audio_available(self):
+        if os.environ.get("QMX_FAKE_NO_TXAUDIO"):
+            return False, "fake radio without audio playback (QMX_FAKE_NO_TXAUDIO)"
+        return True, ""
+
+    def tx_audio_open(self):
+        ok, why = self.tx_audio_available()
+        if not ok:
+            return False, why
+        self.txa = {"ring": TxAudioRing(2, 3), "frames": 0, "peak": 0, "t": time.monotonic()}
+        log.info("FAKE radio: TX audio open (2ch 24-bit image, discarded)")
+        return True, ""
+
+    def tx_audio_feed(self, s16_mono: bytes):
+        txa = getattr(self, "txa", None)
+        if not txa:
+            return
+        txa["ring"].feed_s16_mono(s16_mono)
+        with txa["ring"].lock:                        # drained at once, like a sound card would
+            txa["ring"].buf.clear()
+        n = len(s16_mono) // 2
+        txa["frames"] += n
+        if n:
+            txa["peak"] = max(txa["peak"], max(abs(v) for v in struct.unpack("<%dh" % n, s16_mono[:n * 2])))
+        if time.monotonic() - txa["t"] >= 1.0:
+            log.info("FAKE radio: TX audio %d frames so far, peak %d/32767", txa["frames"], txa["peak"])
+            txa["t"], txa["peak"] = time.monotonic(), 0
+
+    def tx_audio_close(self):
+        txa = getattr(self, "txa", None)
+        self.txa = None
+        if txa:
+            log.info("FAKE radio: TX audio closed after %d frames (%s)", txa["frames"], txa["ring"].stats())
 
     def _gen(self):
         tone = float(os.environ.get("QMX_FAKE_TONE_HZ", "3000"))   # I/Q offset; the dial is at +12000
@@ -2130,8 +2461,42 @@ class IqListener:
         self.alive = True
         self.dropped = 0
         self.tx_capable = False      # its HELLO says tx=1: a TCI program that can transmit is connected
+        self.txa_open = False        # TX audio (TXA_*) is open on the radio for this client
+
+    def _txa_status(self, ok: bool, reason: str = ""):
+        with self.wake:
+            self.q.append(frame(PROTO_TXA_STATUS, bytes([1 if ok else 0]) + reason.encode()))
+            self.wake.notify()
+
+    def _txa_open(self, radio, payload: bytes):
+        if not self.tx_capable:
+            self._txa_status(False, "TX audio needs tx=1 in the HELLO (this client cannot transmit)")
+            return
+        if len(payload) >= 2 and payload[0] != 1:
+            self._txa_status(False, "TXA_OPEN version %d not supported" % payload[0])
+            return
+        if len(payload) >= 2 and payload[1] != 1:
+            self._txa_status(False, "only mono (ch=1) TX audio is accepted")
+            return
+        if not hasattr(radio, "tx_audio_open"):
+            self._txa_status(False, "this relay backend has no TX audio")
+            return
+        ok, why = radio.tx_audio_open()
+        self.txa_open = ok
+        self._txa_status(ok, why)
+        log.info("TX audio for %s:%d: %s", self.peer[0], self.peer[1], "open" if ok else "refused - " + why)
+
+    def _txa_close(self, radio, why: str):
+        if self.txa_open:
+            self.txa_open = False
+            try:
+                radio.tx_audio_close()
+            except Exception as e:
+                log.warning("TX audio close: %s", e)
+            log.info("TX audio for %s:%d ended: %s", self.peer[0], self.peer[1], why)
 
     def radio_gone(self):
+        self.txa_open = False
         self.stop("QMX disconnected")
 
     def stop(self, why: str):
@@ -2199,15 +2564,24 @@ class IqListener:
                 log.info("the Mac's TCI program has the transmitter: the Tab5 cannot transmit while it "
                          "is connected%s", " (tab5-tx-always is set: it can)"
                          if self.mgr.flags.has("tab5-tx-always") else "")
-            sock.sendall(frame(PROTO_HELLO, b"QMXR/1 rate=%d ch=2 fmt=s16le src=nas role=listen" % SAMPLE_RATE))
+            txa_ok, _ = radio.tx_audio_available() if hasattr(radio, "tx_audio_available") else (False, "")
+            sock.sendall(frame(PROTO_HELLO, b"QMXR/1 rate=%d ch=2 fmt=s16le src=nas role=listen%s"
+                               % (SAMPLE_RATE, b" txaudio=1" if (txa_ok and self.tx_capable) else b"")))
             log.info("I/Q listener %s:%d connected (%s)", self.peer[0], self.peer[1],
                      hello.decode(errors="replace"))
             sock.settimeout(None)
             threading.Thread(target=self._send_loop, daemon=True, name="iq-listener").start()
-            while self.alive:                  # read and discard; a close ends the session
+            while self.alive:
                 t, _, n = HDR.unpack(recv_exact(sock, 4))
-                if n:
-                    recv_exact(sock, n)
+                payload = recv_exact(sock, n) if n else b""
+                if t == PROTO_TXA_OPEN:
+                    self._txa_open(radio, payload)
+                elif t == PROTO_TXA_DATA:
+                    if self.txa_open:
+                        radio.tx_audio_feed(payload)
+                elif t == PROTO_TXA_CLOSE:
+                    self._txa_close(radio, "closed by the client")
+                # anything else from a listener is ignored, as before
         except RadioGone as e:
             log.warning("I/Q listener: %s", e)
         except (ConnectionError, OSError, socket.timeout) as e:
@@ -2216,6 +2590,7 @@ class IqListener:
         finally:
             self.alive = False
             if radio:
+                self._txa_close(radio, "listener disconnected")
                 if self.dropped:
                     log.info("I/Q listener: %d frames dropped for a slow link", self.dropped)
                 self.mgr.release(self, radio)
@@ -2722,7 +3097,7 @@ def probe_usbfs():
                     print("    if%d alt%d class %02x/%02x/%02x  eps: %s" % (
                         st.getNumber(), st.getAlternateSetting(), st.getClass(), st.getSubClass(),
                         st.getProtocol(), eps or "-"))
-            ports, _uac2, aud = discover_qmx(cfg)
+            ports, _uac2, aud, _aud_out = discover_qmx(cfg)
             print("    USB serial ports: %d  (Radio menus need 2+, PC serial on port 3 needs 3)" % len(ports))
             print("    I/Q input: %s" % (aud,))
     if not found:

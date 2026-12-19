@@ -1,7 +1,7 @@
-From 8aad479be7236dac74f32ab8d8788b1c65d7aadd Mon Sep 17 00:00:00 2001
+From a725ec9b087c12f6b14a7c3f67691236b8121430 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 21 Nov 2026 18:05:36 +0000
-Subject: [PATCH 47/54] nas-relay: Remote Power-ON with a FTDI serial cable
+Subject: [PATCH 47/55] nas-relay: Remote Power-ON with a FTDI serial cable
 
 A QMX/QMX+ that is off has no USB device, so PS1; can never reach it. An
 FTDI TTL-232R-5V cable on a second NAS USB port drives a bestep PC817 board
@@ -20346,10 +20346,10 @@ z$1i4I%lYwialPBmx5wT2FrA10{7F`~i`@nHjO#`7PqMk&oi4a1Z{ELJU;jP-=lP>-
 Z_RsM&KAiq}BuN>@rT!BP-q%Zi{s(qS$D{xN
 
 diff --git a/README.md b/README.md
-index 7873ac5a..a508051e 100644
+index e1bcbf40..87e5d17f 100644
 --- a/README.md
 +++ b/README.md
-@@ -39,8 +39,9 @@ Here’s what the QMX+ PanadapterShared adds on top of upstream QMX-Panadapter,
+@@ -42,8 +42,9 @@ Here’s what the QMX+ PanadapterShared adds on top of upstream QMX-Panadapter,
  5. QMX Bridge, a native Mac app: Discover, Probe, the serial port and the TCI server in one window, with a virtual USB serial port driver
  6. M5Stack Tab5 discovery with the web browser at http://qmx.local
  7. One transmitter at a time: the Tab5 shows “TX locked: Another Device has the transmitter” while the Mac has it
@@ -20359,9 +20359,9 @@ index 7873ac5a..a508051e 100644
 +9. Wired Ethernet through the M5Stack W5500 PoE base, alongside Wi-Fi
 +10. An update kit that rebuilds all of this on each new upstream release
  
- The NAS patches were last ported on 2026-12-03, to upstream v2.2.0 (compile-checked; upstream’s own checks and host tests give the same results as plain v2.2.0; not yet flashed). The last build marked tested was v2.0.2-NAS (2026-11-18).
+ The NAS patches were last ported on 2026-12-18, to upstream v2.4.0 (compile-checked; upstream’s own checks and host tests give the same results as plain v2.4.0; not yet flashed). The last build marked tested was v2.0.2-NAS (2026-11-18).
  
-@@ -97,6 +98,31 @@ The QMX firmware version, the radio settings the Tab5 needs, the power-up order
+@@ -100,6 +101,31 @@ The QMX firmware version, the radio settings the Tab5 needs, the power-up order
  5. Optional: calibrate power for WSPR. If you use WSPR with Declared power, run Calibrate Power on a dummy load for each band you use.
  6. If you used the Tab5’s Radio menus to change any of these, close the menu session afterwards. The Tab5 then turns IQ mode back on and returns the radio to the frequency and mode you were on.
  

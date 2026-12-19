@@ -4,7 +4,7 @@
 
 It is not a contact mode. Nobody replies, there is no exchange, and nothing goes in your log. That is the point: it measures propagation instead of working people.
 
-Swipe → from the left edge to open the **page picker** and tap **MODE: WSPR**. Choosing the page is what enables it - there is no separate unlock step.
+Swipe → from the left edge to open the **page picker** and tap the **WSPR** tile. Choosing the page is what enables it - there is no separate unlock step.
 
 ---
 
@@ -63,8 +63,10 @@ The left pane is a log, not a live list of who is on frequency. Spots stay where
 Below the list:
 
 - **DX** — the furthest station of the session, which is usually the number you actually want.
-- **WSPRNET** — whether spots are being published, and how many can be. **"N of M publishable"** is the publication gate: a station is only sent to wsprnet once it has been heard **more than once**, so N is how many of the M calls heard so far are eligible. This is also why a site like wspr.rocks can show fewer unique calls than this page reports hearing — it only ever received the publishable ones. The **sent** count beside it is the total accepted by wsprnet since the Tab5 started *(v2.0.0)*, so after a night it shows the whole night, not the last two-minute pass. It starts again from zero after a restart. In `/api/wspr` it is `net.sent_total`.
-- **Flush** — empties the decode list. It asks first, because the list is also the upload queue: anything not yet sent to wsprnet goes with it, and the publishable count resets.
+- **WSPRNET** — whether spots are being published. **"N calls heard"** is the number of different callsigns in the decode list. Every decode is sent to wsprnet, the same as WSJT-X does. Up to v2.2.0 a station was only sent after it had been heard twice, which with band hopping left most single sightings unreported. The **sent** count beside it is the total accepted by wsprnet since the Tab5 started *(v2.0.0)*, so after a night it shows the whole night, not the last two-minute pass. It starts again from zero after a restart. In `/api/wspr` it is `net.sent_total`.
+- **PSK Reporter** — every decoded WSPR spot is also reported to PSK Reporter when **Report to PSK Reporter** is on (the default; see [Settings](settings.md)). The report carries the transmitter frequency (the dial plus the audio centre) and the mode `WSPR`. A spot with no measured signal-to-noise, an unknown dial, or your own callsign is not reported. A WSPR-only station therefore shows on the PSK Reporter map.
+- **Simulation:** a simulated (phantom) station's spot is never sent to wsprnet.org or to PSK Reporter.
+- **Flush** — empties the decode list. It asks first, because the list is also the upload queue: anything not yet sent to wsprnet goes with it.
 
 !!! tip "With a mouse, point at a trace to see whose it is"
 
@@ -219,11 +221,13 @@ Only the bands your radio can actually reach are offered. A QMX is built with a 
 
 Hopping changes band **between** cycles, never during one, and the waterfall's noise floor is reset on each hop so a quiet band is not painted against the last one's noise.
 
+**Hold band and Next band.** While hopping is on, two buttons show on the WSPR page and on the web page. **Hold band** keeps the current band, transmit cycles included. While held, the button reads **Resume**. **Next band** hops once, at the next cycle, also while held. Both are forgotten when you switch hopping off. The web API is `{"action":"hop","page":"wspr","op":"next"}`, with `op` set to `hold`, `resume` or `next`. Asked for by Mark N8MH.
+
 #### Publish spots to wsprnet
 
 On by default. The stations you hear are uploaded to **wsprnet.org**, where they join the public database. This is how WSPR is useful to anyone other than you: your receiver becomes one of the reporting stations that lets other operators see where *their* signals went.
 
-It needs WiFi and your callsign and grid. Without them nothing is sent and the status line reads `no call/grid`. A callsign is only uploaded once it has been heard more than once, so a single stray decode is never published.
+It needs WiFi and your callsign and grid. Without them nothing is sent and the status line reads `no call/grid`. Every decode is uploaded, the same as WSJT-X does.
 
 Untick it if you would rather not publish. That choice is stored, and it stays off through upgrades.
 
@@ -258,6 +262,7 @@ A few things worth knowing before you leave it running:
 
 - **Your radio is keyed for real,** for about 110 seconds at a time. Make sure it is connected to an antenna or a dummy load, and that the power it is producing matches what you declared.
 - **SWR protection still applies.** If the SWR limit in **Radio -> SWR protection** is exceeded, transmitting stops. From v1.19.0 that means the burst in flight is cut where it stands rather than running to its end, and arming the next one is refused until you clear the latch. Before v1.19.0 this page said so and the firmware did not do it - WSPR measured the SWR, wrote it in the log and carried on.
+  While the SWR latch is set, the **TX button on the WSPR page reads `SWR TRIP` and `tap to clear`**, and the countdown to the next burst stops. A tap clears the latch and **switches WSPR transmit off**. Switch it on again with the button when the antenna is fixed.
 - **The Tab5 wakes up on the page you left it on, but not transmitting.** It returns to the WSPR page after a power cycle and starts receiving; the **TX** button is off, so it will not resume beaconing on its own. Switch it on again when you are ready.
 - **Split stops it, and says so.** WSPR is transmitted on the dial frequency, and
   the spot you publish names that frequency. If your radio is in split it keys VFO

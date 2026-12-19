@@ -257,11 +257,11 @@ void ft8_tx_init(void)
     // lazily in the getters so there's exactly one load, on a known task, before
     // anything can read them.
     {
-        qmx_settings_t st;
-        settings_load_all(&st);
-        if (st.tx_tone_hz >= FT8_TX_TONE_MIN_HZ && st.tx_tone_hz <= FT8_TX_TONE_MAX_HZ)
-            s_tone_pref_hz = st.tx_tone_hz;
-        s_tone_hold = st.tx_tone_hold;
+        SETTINGS_ON_HEAP(st);
+        settings_load_all(st);
+        if (st->tx_tone_hz >= FT8_TX_TONE_MIN_HZ && st->tx_tone_hz <= FT8_TX_TONE_MAX_HZ)
+            s_tone_pref_hz = st->tx_tone_hz;
+        s_tone_hold = st->tx_tone_hold;
     }
 
     ESP_LOGI(TAG, "FT8 TX core ready (mutex=%p, SEND_LIVE=%d, tone %d Hz hold %s)",
@@ -580,9 +580,9 @@ bool ft8_tx_build_request(ft8_tx_kind_t kind,
     if (!out_req) return false;
     memset(out_req, 0, sizeof(*out_req));
 
-    qmx_settings_t s;
-    settings_load_all(&s);
-    if (!s.my_callsign[0] || !s.my_grid[0]) {
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
+    if (!s->my_callsign[0] || !s->my_grid[0]) {
         if (out_err) snprintf(out_err, out_err_len,
                               "Set your callsign and grid first (Settings)");
         return false;
@@ -625,7 +625,7 @@ bool ft8_tx_build_request(ft8_tx_kind_t kind,
      * wspr_tx.c:151 already did exactly this, with the same reasoning. The
      * idiom existed; FT8/JS8 just never adopted it. */
     char grid4[5];
-    snprintf(grid4, sizeof(grid4), "%.4s", s.my_grid);
+    snprintf(grid4, sizeof(grid4), "%.4s", s->my_grid);
     const char *third = extra ? extra : grid4;
     if (!third[0]) {
         if (out_err) snprintf(out_err, out_err_len, "No grid set (Settings)");
@@ -647,11 +647,11 @@ bool ft8_tx_build_request(ft8_tx_kind_t kind,
     // Render first, then encode: JS8 encodes FROM the line (see
     // encode_request_tones), and the line is also what the operator reads.
     snprintf(out_req->display_text, sizeof(out_req->display_text),
-             "%s %s %s", call_to, s.my_callsign, third);
+             "%s %s %s", call_to, s->my_callsign, third);
     // Encode now — never at burst time. Errors surface here in the UI, not
     // mid-burst where there's nothing we can do about them.
     if (!encode_request_tones(out_req, out_req->display_text,
-                              call_to, s.my_callsign, third, out_err, out_err_len)) {
+                              call_to, s->my_callsign, third, out_err, out_err_len)) {
         return false;
     }
     if (extra) strncpy(out_req->extra_field, extra, sizeof(out_req->extra_field) - 1);
@@ -701,9 +701,9 @@ bool ft8_tx_build_request_fd(ft8_tx_kind_t kind,
         return false;
     }
 
-    qmx_settings_t s;
-    settings_load_all(&s);
-    if (!s.my_callsign[0]) {
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
+    if (!s->my_callsign[0]) {
         if (out_err) snprintf(out_err, out_err_len, "Set your callsign first (Settings)");
         return false;
     }
@@ -711,7 +711,7 @@ bool ft8_tx_build_request_fd(ft8_tx_kind_t kind,
     strncpy(out_req->target_call, target_call, sizeof(out_req->target_call) - 1);
 
     ftx_message_t msg;
-    ftx_message_rc_t rc = ftx_message_encode_arrl_fd(&msg, ft8_hash_if(), target_call, s.my_callsign, class_section);
+    ftx_message_rc_t rc = ftx_message_encode_arrl_fd(&msg, ft8_hash_if(), target_call, s->my_callsign, class_section);
     if (rc != FTX_MESSAGE_RC_OK) {
         if (out_err) snprintf(out_err, out_err_len,
                               "Can't encode Field Day message (rc=%d)", (int)rc);
@@ -727,7 +727,7 @@ bool ft8_tx_build_request_fd(ft8_tx_kind_t kind,
     out_req->protocol       = FTX_PROTOCOL_FT8;
     ft8_encode(msg.payload, out_req->tones);
     snprintf(out_req->display_text, sizeof(out_req->display_text),
-             "%s %s %s", target_call, s.my_callsign, class_section);
+             "%s %s %s", target_call, s->my_callsign, class_section);
     strncpy(out_req->extra_field, class_section, sizeof(out_req->extra_field) - 1);
 
     ESP_LOGI(TAG, "built FD %s: '%s' @ %d Hz%s",
@@ -826,9 +826,9 @@ bool ft8_tx_build_request_text(const char *message_text,
             return false;
         }
         if (strcmp(message_text, seen) != 0) {
-            qmx_settings_t s;
-            settings_load_all(&s);
-            if (!ft8_msg_roundtrip_ok(message_text, seen, s.my_callsign)) {
+            SETTINGS_ON_HEAP(s);
+            settings_load_all(s);
+            if (!ft8_msg_roundtrip_ok(message_text, seen, s->my_callsign)) {
                 if (out_err) snprintf(out_err, out_err_len,
                                       "'%s' would go out as '%s' - not transmitted",
                                       message_text, seen);
@@ -860,15 +860,15 @@ bool ft8_tx_build_request_text(const char *message_text,
     {
         char seen[64] = "";
         ftx_message_offsets_t offs;
-        qmx_settings_t s;
-        settings_load_all(&s);
+        SETTINGS_ON_HEAP(s);
+        settings_load_all(s);
         if (ftx_message_decode(&msg, ft8_hash_if(), seen, &offs) != FTX_MESSAGE_RC_OK) {
             if (out_err) snprintf(out_err, out_err_len,
                                   "'%s' would not survive transmission", message_text);
             ESP_LOGW(TAG, "round-trip guard: '%s' encoded but will not decode", message_text);
             return false;
         }
-        if (!ft8_msg_roundtrip_ok(message_text, seen, s.my_callsign)) {
+        if (!ft8_msg_roundtrip_ok(message_text, seen, s->my_callsign)) {
             if (out_err) snprintf(out_err, out_err_len,
                                   "'%s' would go out as '%s' - not transmitted",
                                   message_text, seen);
@@ -943,6 +943,13 @@ bool ft8_tx_arm(const ft8_tx_request_t *req, char *out_err, size_t out_err_len)
     // httpd worker task (10 KB stack) via the web UI's tone-apply re-arm path.
     // A whole qmx_settings_t on that stack rebooted the Tab5 every time.
     bool sim = settings_get_sim_mode_en();
+    /* No radio, no arm: the mode below would be the one cached from a lost
+     * link (wspr_tx.c, Mark N8MH 2026-12-05). */
+    if (!sim && FT8_TX_SEND_LIVE && !cat_is_ready()) {
+        ESP_LOGW(TAG, "arm: no radio connected - not arming");
+        if (out_err) snprintf(out_err, out_err_len, "No radio connected");
+        return false;
+    }
     const char *mode = sim ? "DiGi" : cat_get_mode_str();
     if (strcmp(mode, "DiGi") != 0) {
         ESP_LOGI(TAG, "arm: QMX mode is '%s' - switching to Digi...", mode);
@@ -1245,9 +1252,9 @@ void ft8_tx_run(const ft8_tx_request_t *req)
     // burst (not cached) so toggling the drawer switch mid-session takes
     // effect on the very next TX.
     //
-    qmx_settings_t sim_s;
-    settings_load_all(&sim_s);
-    bool sim = sim_s.sim_mode_en;
+    SETTINGS_ON_HEAP(sim_s);
+    settings_load_all(sim_s);
+    bool sim = sim_s->sim_mode_en;
 
     // Per-protocol timing/encoding, captured once from req->protocol (never
     // re-read from the live ft8_op_mode_get() mid-burst - see ft8_tx.h).

@@ -1,6 +1,6 @@
 # CW
 
-To open the CW page, open the **page picker** (swipe right from the left edge, or tap the left grip) and tap **MODE: CW**. The spectrum and waterfall keep running behind it, so you still see the band while you operate. The page ships **on**. Turn it off with `cw_page_enabled = no` in a config file, or `{"action":"cw_enable","on":false}` over the API, if you would rather not have it yet.
+To open the CW page, open the **page picker** (swipe right from the left edge, or tap the left grip) and tap the **CW** tile. The spectrum and waterfall keep running behind it, so you still see the band while you operate. The page ships **on**. Turn it off with `cw_page_enabled = no` in a config file, or `{"action":"cw_enable","on":false}` over the API, if you would rather not have it yet.
 
 !!! warning "There is no abort for a message in progress"
     `KY` has no abort in the QMX's CAT manual. Tested on the bench: neither sending `RX;` nor bouncing the mode away from CW and back stops an in-flight send - both were tried and both simply had no effect, the keyer ran to completion either way. Once the radio holds a message, it sends to the end. What you *can* stop is text that is still queued on the Tab5 - see [STOP](#stop-and-the-send-queue). Keying the radio itself **is** confirmed working, off air, by the operator.
@@ -22,7 +22,7 @@ all from a browser.
 |---|---|
 | **MODE: CW** | Header. The page forces the radio into CW mode whenever you enter it. |
 | **WPM** with `-` / `+` | Keyer speed, read back from the radio so the number always matches what the QMX itself thinks. **Tap the number itself** *(v1.24.2)* for a numeric keypad instead of stepping one WPM at a time. |
-| **Park** | Your POTA park reference, used by the `{PARK}` macro. Tap to edit. |
+| **Ref:** | Your activation reference (POTA, SOTA, WWFF and the other programmes), used by the `{PARK}` macro. The button shows `Ref: --` when none is set. Tap to edit. |
 | **TX offset** *(v1.24.2)* | Opens the CW transmit offset popup — see [TX offset](#tx-offset) below. |
 | **NEXT** | The one-tap QSO ladder — see [Running a QSO](#running-a-qso). |
 | **Six memory buttons** | Your keyer messages. |

@@ -21,8 +21,8 @@
  * screen (left, bottom, right) and the spot map's own copy. 4 px was drawn for
  * a fingertip, which does not need to SEE the line to hit the 30 px gesture
  * strip behind it. A mouse pointer does: the operator aims at the line itself.
- * Doubled to 8 px on 2026-11-16 at his ask, after driving the simulator with a
- * PC mouse. The grips stay non-clickable and the gesture zones are unchanged,
+ * Doubled to 8 px on 2026-11-16 at his ask, after driving the Tab5 UI with a
+ * mouse. The grips stay non-clickable and the gesture zones are unchanged,
  * so this costs a finger nothing.
  * ⛔ Every closed-state grip must use these - spot_map_view.c's copy was
  * written "byte-for-byte" from ui.c's and would otherwise drift again. */
@@ -126,6 +126,10 @@ uint16_t ui_get_cw_pitch_hz(void);
 void ui_set_rit_pill_show(bool show);  // panadapter RIT pill visibility (NVS-backed)
 /* Open the left page picker (same as the left-edge swipe). LVGL thread only. */
 void ui_left_drawer_open(void);
+/* Make a page's "MODE: X" title a door to the mode board (operator, 2026-12-18).
+ * Not used on the Panadapter, which has no such title, and not on the JS8
+ * title, which is the submode control. LVGL thread only. */
+void ui_title_opens_picker(lv_obj_t *title);
 
 void ui_band_recall_mode(uint32_t center_hz, uint32_t target_hz);   // T188 - after a band button's retune; see ui.c
 uint32_t ui_band_last_hz(uint32_t center_hz); // 0 if never visited      // CW sidetone offset in Hz
@@ -531,7 +535,9 @@ void ui_rit_notify_retune(void);
 // and moves widgets, so it cannot run on the caller's task). Used by the web
 // UI's view buttons.
 void ui_request_base_mode(bool ft8);
-void ui_request_base_mode_m(ui_mode_t m);   // names any of the three pages
+void ui_request_base_mode_m(ui_mode_t m);
+// Any task: show the keyboard-mode page as this variant (rtty_variant_t).
+void ui_request_rtty_variant(int variant);   // names any of the three pages
 
 /* Re-raise the edge-swipe strips. ⛔ ANY PAGE THAT FOREGROUNDS ITS OWN
  * near-full-screen container must call this afterwards, or it buries the
@@ -587,7 +593,6 @@ typedef enum {
     UI_CW_TUNE_NO_SPECTRUM,   /* nothing has been drawn yet           */
     UI_CW_TUNE_NO_SIGNAL,     /* nothing stands above the noise       */
     UI_CW_TUNE_LISTENING,     /* nothing yet - waiting for a signal   */
-    UI_CW_TUNE_BUSY,          /* display lock not free - press again  */
 } ui_cw_tune_t;
 
 /* Returns what happened; *moved_hz (may be NULL) is how far the dial went. */
@@ -660,6 +665,9 @@ void ui_set_flat_mode(bool on);
  * may only be called on the display thread; this leaves a request that the
  * 500 ms reconcile applies. Safe from httpd. */
 void ui_request_flat_mode(bool on);
+/* Web zoom: applied by the LVGL task within 500 ms. Never call ui_set_zoom()
+ * from httpd - see ui_request_zoom() in ui.c for what that cost. */
+void ui_request_zoom(float zoom);
 void ui_flat_mode_reset(void);  // re-seed flat-spectrum floor on first audio after QMX (re)connect
 
 // Phase 5.4: update dB label text (called by autoscale)
@@ -674,6 +682,8 @@ void ui_update_passband_width(uint32_t hz);
 // during a mode change. Acceptable for a 1 Hz status poll.
 const char *ui_get_mode_str(void);
 const char *ui_get_band_str(void);
+/* The same for display: "---" when the dial is outside every amateur band. */
+const char *ui_get_band_label_str(void);
 uint32_t ui_get_passband_width_hz(void);
 
 // The frequency the display is working from (freshest UI-commanded dial reading,

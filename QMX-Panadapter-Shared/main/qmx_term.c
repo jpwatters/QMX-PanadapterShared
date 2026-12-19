@@ -1,5 +1,4 @@
 #include "qmx_term.h"
-#include "qmx_term_tx_rows.h"
 
 #include "usb/cdc_acm_host.h"
 #include "esp_log.h"
@@ -38,7 +37,6 @@ static const char *TAG = "qmx_term";
  * QMX manual insists on. Two minutes is longer than anyone reads one menu for,
  * and every screen poll counts as activity - so it only fires when the far end
  * really has gone away. */
-#define QMX_TERM_IDLE_MS 120000
 
 /* Opening the second port is retried before the failure is blamed on the radio's
  * serial-port setting (#198). Deliberately short: a radio that only has one port
@@ -67,6 +65,25 @@ static volatile bool     s_net;
 static ansi_term_t      *s_scr;          /* PSRAM: ~4 KB of cells */
 static bool              s_open;
 static int64_t           s_last_activity_us;
+/* SSB Calibration "R"/"O" does not start from here but does from PuTTY, cause
+ * unknown (2026-12-16; holding the CAT poll did not fix it). Note when a run key
+ * goes out, then log what came back, to separate "the radio sent nothing" from
+ * "we got bytes and drew nothing". */
+static int64_t           s_runkey_us;
+/* The session applies the operator's CAT pause, and takes back only what it set.
+ * bench1 2026-12-16: SSB Calibration "O" did nothing with FA;/MD;/FW; polling
+ * (twice) and ran with this pause on (twice). A cat_poll_hold() bit was tried
+ * first and failed three times; why the two differ is unknown, so keep to the
+ * path that is proven. */
+static bool              s_paused_by_us;
+
+static void release_pause(void)
+{
+    if (!s_paused_by_us) return;
+    s_paused_by_us = false;
+    cat_user_pause_set(false);
+}
+static uint32_t          s_runkey_rx;
 static volatile int64_t  s_last_rx_us;
 static TaskHandle_t      s_idle_task;
 
@@ -101,9 +118,9 @@ static void ensure_locks(void)
  * driver's own ESP_ERROR_CHECK called abort(). Serial-captured, cdc_acm_host.c
  * line 717.
  *
- * Dropping a chunk when the lock is momentarily held is harmless: readers hold
- * it for microseconds, and the QMX repaints the whole screen on every keystroke
- * anyway, so anything missed is overwritten within one key. */
+ * A dropped chunk is NOT harmless (bench1 2026-12-16: 3 chunks, 1018 bytes,
+ * lost while a calibration screen was drawing, and the radio does not repaint
+ * by itself). So wait a short, bounded time for the lock; drop only past that. */
 /* Per-session RX record, for the log (2026-11-30). The menus fault Randy N4OPI
  * reported could not be explained from the screen model alone: "all 24 rows
  * blank" says nothing about whether the radio sent nothing, sent a clear-screen,
@@ -137,7 +154,7 @@ static bool on_rx(const uint8_t *data, size_t len, void *arg)
     s_rx_bytes += len;
     s_rx_chunks++;
     for (size_t i = 0; i < len; i++) s_rx_tail[(s_rx_tail_n++) % sizeof(s_rx_tail)] = data[i];
-    if (s_scr && s_scr_lock && xSemaphoreTake(s_scr_lock, 0) == pdTRUE) {
+    if (s_scr && s_scr_lock && xSemaphoreTake(s_scr_lock, pdMS_TO_TICKS(30)) == pdTRUE) {
         ansi_term_feed(s_scr, data, len);
         if (!s_drawn && screen_has_text_locked()) s_drawn = true;
         xSemaphoreGive(s_scr_lock);
@@ -346,6 +363,15 @@ static bool back_to_main_menu(void)
 {
     for (int i = 0; i < 5; i++) {
         if (at_main_menu()) return true;
+        /* A full-screen test page (SSB Calibration) has no box titles, so the
+         * rule below waited on it five times, sent nothing, and left the radio
+         * "Locked by terminal app" (bench1 2026-12-16). Its footer names the
+         * key that leaves it. */
+        if (find_row("Ctrl-Q:Quit") >= 0) {
+            ESP_LOGI(TAG, "menus: a test screen offers Ctrl-Q:Quit - sending it (%d)", i + 1);
+            key_settle("\x11", 1, 1500);
+            continue;
+        }
         /* ONE box title and no items yet is a repaint in progress: wait.
          *
          * ⛔ Count the titles - do not test for missing main-menu items. That
@@ -514,6 +540,13 @@ static void close_locked(void)
     cat_request_iq_reassert();
     ui_flat_mode_reset();
 
+    /* The cached dial and mode are stale while paused. Resume (which also runs
+     * the IQ handshake, ~1 s) and let fresh replies arrive before comparing. */
+    if (s_paused_by_us) {
+        release_pause();
+        vTaskDelay(pdMS_TO_TICKS(2000));
+    }
+
     /* Put the dial back where it was (#261, Randy N4OPI). The radio comes out of
      * its own menus on 160 m regardless of where it started, which on a remote
      * station is the difference between carrying on and having to find your way
@@ -560,6 +593,7 @@ static void on_cdc_event(const cdc_acm_host_dev_event_data_t *ev, void *arg)
     if (!ev || ev->type != CDC_ACM_HOST_DEVICE_DISCONNECTED) return;
     ESP_LOGW(TAG, "the radio disconnected with a terminal session open");
     s_open = false;
+    release_pause();
     if (s_dev) { cdc_acm_host_close(s_dev); s_dev = NULL; }
 }
 
@@ -578,15 +612,12 @@ static void idle_task(void *arg)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(2000));
         if (!s_open) break;
-        if ((esp_timer_get_time() - s_last_activity_us) / 1000 < QMX_TERM_IDLE_MS) continue;
-
-        ESP_LOGW(TAG, "no activity for %d s - closing the terminal session so the "
-                      "radio is not left in terminal mode", QMX_TERM_IDLE_MS / 1000);
-        if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5000)) == pdTRUE) {
-            close_locked();
-            xSemaphoreGive(s_lock);
+        if (s_runkey_us && esp_timer_get_time() - s_runkey_us > 6000000) {
+            s_runkey_us = 0;
+            ESP_LOGI(TAG, "run key: %lu bytes received in the next 6 s",
+                     (unsigned long)(s_rx_bytes - s_runkey_rx));
+            log_rx_tail("after run key");
         }
-        break;
     }
     s_idle_task = NULL;
     psram_task_park();   /* park, not vTaskDelete: a PSRAM stack we own leaks on delete (2026-11-11, tools/check_psram_tasks.py) */
@@ -611,9 +642,8 @@ bool qmx_term_open(void)
     }
     ansi_term_reset(s_scr);
 
-    /* Snapshot the dial BEFORE the session touches anything. CAT keeps polling
-     * interface 0 throughout a terminal session (measured - see the header), so
-     * these are live values, not stale ones. */
+    /* Snapshot the dial BEFORE the session touches anything: the poll is paused
+     * only once the port is open, so these are live values. */
     s_pre_freq_hz = cat_get_frequency();
     {
         const char *m = cat_get_mode_str();
@@ -675,8 +705,9 @@ bool qmx_term_open(void)
         // is better than guessing wrong in the direction of "go change your menus".
         if (cat_is_ready())
             ESP_LOGW(TAG, "port 2 (interface %d) would not open (0x%x) after %d tries - "
-                          "is the radio set to 2 USB serial ports?",
-                     QMX_TERM_INTERFACE, e, QMX_TERM_OPEN_ATTEMPTS);
+                          "radio USB serial ports = %d%s",
+                     QMX_TERM_INTERFACE, e, QMX_TERM_OPEN_ATTEMPTS, cat_qmx_usb_serial_ports(),
+                     cat_qmx_usb_serial_ports() == 2 ? " (set, not power-cycled since)" : "");
         else
             ESP_LOGW(TAG, "port 2 (interface %d) would not open (0x%x) after %d tries, "
                           "and CAT is not up either - the radio is not connected or is "
@@ -694,6 +725,10 @@ bool qmx_term_open(void)
     }   /* USB */
 
     s_open = true;
+    if (!cat_user_pause_active()) {
+        s_paused_by_us = true;
+        cat_user_pause_set(true);
+    }
     s_last_activity_us = esp_timer_get_time();
     s_drawn = false;
     s_rx_bytes = s_rx_chunks = s_rx_dropped = s_rx_dropped_bytes = 0;
@@ -808,36 +843,6 @@ void qmx_term_close(void)
     xSemaphoreGive(s_lock);
 }
 
-/* ⛔ T65: WOULD PRESSING ENTER HERE KEY THE TRANSMITTER?
- *
- * Caller holds s_lock. Reads the selected row's text and asks
- * qmx_term_row_transmits(); see qmx_term_tx_rows.h for the list, where it came
- * from, and why this REFUSES instead of consulting the band guard.
- *
- * ⚠ A row this cannot read is ALLOWED. Refusing on an unreadable screen
- * would break every legitimate keypress whenever a repaint is mid-flight, and
- * the screen is read again on the next key. The gap is named in
- * check_tx_guard.py's output rather than left to be discovered.
- */
-static bool enter_would_transmit(const char **why)
-{
-    if (why) *why = NULL;
-    int sel = find_selected_row();
-    if (sel < 0) return false;
-    char line[ANSI_COLS + 1];
-    if (!s_scr || xSemaphoreTake(s_scr_lock, pdMS_TO_TICKS(300)) != pdTRUE) return false;
-    ansi_term_row_text(s_scr, sel, line);
-    xSemaphoreGive(s_scr_lock);
-    return qmx_term_row_transmits(line, why);
-}
-
-/* Is the Diagnostics screen up? Its "Transmitter" block is the heading the
- * manual names, and `t`/`p` there key the radio. */
-static bool on_diagnostics_screen(void)
-{
-    return find_row("Transmitter") >= 0;
-}
-
 bool qmx_term_select(const char *label)
 {
     if (!s_lock || !label || !label[0]) return false;
@@ -854,17 +859,6 @@ bool qmx_term_select(const char *label)
                 break;
             }
             if (sel == target) {
-                /* ⛔ T65: the walk aims at a label WE chose, but the row
-                 * under the selection is what the radio acts on - and this
-                 * menu's siblings key the transmitter. Both are checked: the
-                 * label because it is what we asked for, the screen because
-                 * it is what the radio agrees with. */
-                const char *why = NULL;
-                if (qmx_term_row_transmits(label, &why) || enter_would_transmit(&why)) {
-                    ESP_LOGW(TAG, "select: REFUSED '%s' - %s", label,
-                             why ? why : "it can key the transmitter");
-                    break;
-                }
                 tx("\r", 1);
                 vTaskDelay(pdMS_TO_TICKS(400));   /* the radio repaints */
                 ESP_LOGI(TAG, "select: '%s' entered", label);
@@ -891,37 +885,10 @@ bool qmx_term_key_checked(const char *name, char *err, size_t err_len)
     bool ok = false;
     if (s_open) {
         s_last_activity_us = esp_timer_get_time();
-        /* ⛔ T65 - THE TWO WAYS A FORWARDED KEYSTROKE PUTS RF OUT.
-         *
-         * Enter on a Hardware-tests row (the sweeps, SSB Calibration, Test
-         * ADC I/Q, PA mod. test, Virtual U3S), and `t`/`p` once the
-         * Diagnostics screen is up - where the manual says the transmit is
-         * "at the full PA voltage and there is no SWR protection". Both
-         * arrive here from the browser and from the Tab5, and nothing
-         * checked either of them. */
-        const char *tx_why = NULL;
-        if (!strcmp(name, "enter") && enter_would_transmit(&tx_why)) {
-            ESP_LOGW(TAG, "key REFUSED: Enter on a row that transmits - %s",
-                     tx_why ? tx_why : "");
-            if (err && err_len) {
-                snprintf(err, err_len, "Refused: %s",
-                         tx_why ? tx_why : "that row can key the transmitter");
-            }
-            xSemaphoreGive(s_lock);
-            return false;
-        }
-        if (name[1] == '\0' && on_diagnostics_screen() &&
-            qmx_term_key_transmits_on_diagnostics(name[0], &tx_why)) {
-            ESP_LOGW(TAG, "key REFUSED: '%s' on the Diagnostics screen - %s",
-                     name, tx_why ? tx_why : "");
-            if (err && err_len) {
-                snprintf(err, err_len, "Refused: %s",
-                         tx_why ? tx_why : "that key transmits");
-            }
-            xSemaphoreGive(s_lock);
-            return false;
-        }
-
+        /* No key is refused. Several Hardware-tests rows, and `t`/`p` on the
+         * Diagnostics screen, transmit. T65 refused them from v1.20.4; the
+         * operator had that removed 2026-12-16: the antenna and the dummy load
+         * are in the operator's control, and SSB Calibration is needed. */
         if      (!strcmp(name, "up"))     ok = tx("\x1b[A", 3);
         else if (!strcmp(name, "down"))   ok = tx("\x1b[B", 3);
         else if (!strcmp(name, "right"))  ok = tx("\x1b[C", 3);
@@ -964,7 +931,13 @@ bool qmx_term_key_checked(const char *name, char *err, size_t err_len)
          * deleting, which is a text field behaving differently and proved nothing.
          */
         else if (!strcmp(name, "bksp"))   ok = tx("\x7f", 1);   /* 0x7F - see above */
-        else if (name[1] == '\0')         ok = tx(name, 1);   /* a literal character */
+        else if (name[1] == '\0') {                          /* a literal character */
+            if (strchr("rRoO", name[0])) {
+                s_runkey_rx = s_rx_bytes;
+                s_runkey_us = s_last_activity_us;
+            }
+            ok = tx(name, 1);
+        }
         else ESP_LOGW(TAG, "unknown key '%s'", name);
     }
     xSemaphoreGive(s_lock);

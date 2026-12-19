@@ -55,8 +55,12 @@
 #include "cw_qso.h"
 #include "js8_sim.h"
 #include "net/pskreporter.h"
+#include "wsjtx_udp.h"
+#include "adif/wavelog_radio.h"
 #include "net/spots.h"
+#include "feat/spot_alert.h"
 #include "net/qrz_coords.h"
+#include "net/state_lookup.h"
 #include "net/pskr_self.h"
 #include "net/wspr_self.h"
 #include "net/band_conditions.h"
@@ -73,6 +77,9 @@
 #include "usb_hid_mouse.h"
 #include "time_sync.h"
 #include "adif/adif_log.h"
+#include "adif/award.h"
+#include "adif/lotw_act.h"
+#include "adif/wavelog_pull.h"
 #include "util/psram_task.h"
 #include "util/usb_replug.h"
 #include "util/heap_watch.h"   /* INSTRUMENT 2026-09-26 - the 84 zero-dips */
@@ -243,6 +250,9 @@ void app_main(void)
     ft8_robot_stand_down(NULL);
     mem_channels_init();
     adif_log_init();
+    award_init();   // roster DXCC state; the own-log table fills while the roster draws
+    lotw_act_init();  // roster LoTW users list; fetches only while that filter is on
+    wavelog_pull_init();  // roster confirmations from Wavelog; pulls only while on (or asked)
 
     // === BENCH HARNESS - MUST be 0 in shipping builds ==================
     // Drives an unattended simulated QSO so FT8 exchange/logging changes can be
@@ -260,9 +270,9 @@ void app_main(void)
     #if FT8_BENCH_SIM != 0
     {
         bool on = (FT8_BENCH_SIM > 0);
-        qmx_settings_t bs;
-        settings_load_all(&bs);
-        ft8_filters_t bf = bs.ft8_filters;
+        SETTINGS_ON_HEAP(bs);
+        settings_load_all(bs);
+        ft8_filters_t bf = bs->ft8_filters;
         bf.robot_en = on;
         settings_set_ft8_filters(&bf);
         settings_set_sim_mode_en(on);
@@ -552,7 +562,7 @@ void app_main(void)
     iq_balance_set_enabled(cfg->iq_enabled);
     /* ⛔ Under display_lock, like ui_apply_saved_mode_view() above: it sets
      * labels and widget state from app_main while taskLVGL is rendering. Found
-     * 2026-11-15 by the Tab5 simulator, where LVGL's "invalidate area is not
+     * 2026-11-15 with LVGL's asserts on, where LVGL's "invalidate area is not
      * allowed during rendering" assert fired here (update_db_scale ->
      * lv_label_set_text) on a boot straight into the CW page and killed
      * app_main before cw_decode_init(). Same for the three calls further down
@@ -854,13 +864,17 @@ void app_main(void)
     ft8_sim_init();
     js8_sim_init();
     pskreporter_init();
+    wsjtx_udp_init();      /* F01: off until a host is set */
+    wavelog_radio_init();  /* F43: off until switched on */
     // spots_init() alone now starts POTA, SOTA, RBN and DX-cluster fetching -
     // the latter two moved onto spothole.app 2026-11-06 (rbn_init()/
     // dxcluster_init() and their telnet clients are gone, see spots.h).
+    spot_alert_init();     // F02
     spots_init();          // live spots on the spectrum (WiFi, opt-out for POTA, opt-in for the rest)
     psk_rx_selftest();     // attribute names still match the collector's output
     psk_rx_init();         // propagation feedback: who is hearing US (WiFi, opt-in)
     bt_hid_mouse_init();   // BLE mouse over the C6 (opt-in; Stage 1 = scan only)
+    state_lookup_start();  // roster State/province: callook.info + HamQTH, only while a State group is chased
     qrz_coords_start();    // real-station lookup fallback for RBN self-spot skimmers spothole didn't resolve (opt-in via credentials)
     pskr_self_init();      // live PSK Reporter self-spotting (MQTT) for the spot map's Digi side
     wspr_self_init();      // wsprnet.org self-spotting query for the spot map's WSPR side

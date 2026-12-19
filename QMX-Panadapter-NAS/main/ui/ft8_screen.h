@@ -35,6 +35,10 @@ typedef struct {
                            // per-slot latch, ft8_hop.h) - 0 = not known. Band
                            // hopping keeps rows across a hop; this says which
                            // band each one belongs to.
+    int64_t  fox_form_utc; // slot of the last Fox compound message from this
+                           // station ("c1 RR73; c2 <call> rpt"), 0 = never.
+                           // Only a Fox sends that form - ft8_hound.c
+                           // requires it before calling anything a Fox.
 } ft8_call_t;
 
 void ft8_screen_init(void);
@@ -87,6 +91,12 @@ void ft8_screen_sort_rows(ft8_call_t *rows, int n,
 
 // Clear the entire decode table (on mode/band switch).
 // Takes mutex internally.
+/* Decodes in the last RX period, final count (after every decode pass).
+ * -1 = no period decoded yet. ft8_screen_clear() resets it. */
+void ft8_screen_set_last_period(int n);
+int  ft8_screen_get_last_period(void);
+/* "Max age" in effect: how long a row stays without a new decode. */
+int  ft8_screen_max_age_sec(void);
 void ft8_screen_clear(void);
 
 // True if a decode from the slot that started at slot_sec (UTC) belongs on the

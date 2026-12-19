@@ -1,7 +1,7 @@
-From 86fd79d26d17946b225c8a10bd2712ee4b27d574 Mon Sep 17 00:00:00 2001
+From 9e6a5e2cf6aab85f341aa1f711413f70abb2e123 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Thu, 8 Oct 2026 23:43:24 +0000
-Subject: [PATCH 12/54] patches: apply_fatfs_dma_aligned_alloc.ps1 matches on
+Subject: [PATCH 12/55] patches: apply_fatfs_dma_aligned_alloc.ps1 matches on
  macOS/Linux too
 
 Upstream v1.16.12's new FatFs patch script normalises ffsystem.c to LF

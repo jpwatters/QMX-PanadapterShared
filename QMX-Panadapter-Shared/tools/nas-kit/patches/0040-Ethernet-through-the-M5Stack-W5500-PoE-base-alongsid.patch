@@ -1,7 +1,7 @@
-From 2537f8912e5b4ca02d513d1f8201a938605797c8 Mon Sep 17 00:00:00 2001
+From 792d7fe2a3052b0f3c402c5821d18251ad8d875d Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Wed, 28 Oct 2026 12:00:00 -0500
-Subject: [PATCH 40/54] Ethernet through the M5Stack W5500 PoE base, alongside
+Subject: [PATCH 40/55] Ethernet through the M5Stack W5500 PoE base, alongside
  Wi-Fi
 
 net/eth_w5500.c looks for a W5500 on the Tab5's M5-Bus at boot (MOSI G18,
@@ -34,6 +34,8 @@ Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
 ---
  README.md                  |  33 +++++-
  main/CMakeLists.txt        |   2 +
+ main/adif/lotw_act_fetch.c |   3 +-
+ main/adif/wavelog_pull.c   |   3 +-
  main/main.c                |   5 +
  main/net/band_conditions.c |   3 +-
  main/net/eth_w5500.c       | 226 +++++++++++++++++++++++++++++++++++++
@@ -57,12 +59,12 @@ Claude-Session: https://claude.ai/code/session_01W7MAsxUnuCnfwkHxdqp61S
  main/wifi/wifi.h           |   7 ++
  sdkconfig                  |   2 +-
  sdkconfig.defaults         |   4 +
- 25 files changed, 445 insertions(+), 53 deletions(-)
+ 27 files changed, 449 insertions(+), 55 deletions(-)
  create mode 100644 main/net/eth_w5500.c
  create mode 100644 main/net/eth_w5500.h
 
 diff --git a/README.md b/README.md
-index 91985de5..dd6dce00 100644
+index 6b0a3e67..4c17c50a 100644
 --- a/README.md
 +++ b/README.md
 @@ -17,7 +17,8 @@ Here’s what the QMX+ PanadapterShared adds on top of upstream QMX-Panadapter,
@@ -113,10 +115,10 @@ index 91985de5..dd6dce00 100644
  * TCI bridge for the Mac (tools/mac-serial-bridge): WS (formerly WSJT-X Improved), WSJT-X 3 and JTDX use the NAS-shared QMX as a TCI network radio, with receive audio (from the I/Q), CAT and transmit (FT8/FT4/JS8/WSPR tones) in one connection; no serial port or virtual audio device. The Tab5 keeps its own connection; while a TCI program is connected the relay keeps the Tab5 off the transmitter, and the Tab5 shows “TX locked: Another Device has the transmitter” (and the Mac is kept off while the Tab5 transmits). Bench-tested against the relay's fake radio; not yet tested with WS on the air.
  * Build and flash from a Mac (tools/mac-build-flash.sh), and record the Tab5’s serial log (tools/mac-capture-serial.sh).
 diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
-index 84002023..50cedfbc 100644
+index 07bd4328..1a46d155 100644
 --- a/main/CMakeLists.txt
 +++ b/main/CMakeLists.txt
-@@ -137,6 +137,7 @@ idf_component_register(
+@@ -168,6 +168,7 @@ idf_component_register(
          "usb_hid_mouse.c"
          "net/rigctld_server.c"
          "net/radio_relay.c"
@@ -124,7 +126,7 @@ index 84002023..50cedfbc 100644
          "net/reader_net.c"
          "net/manual_embed.c"
          "net/update_check.c"
-@@ -241,6 +242,7 @@ idf_component_register(
+@@ -296,6 +297,7 @@ idf_component_register(
          nvs_flash
          esp_wifi
          esp_netif
@@ -132,11 +134,53 @@ index 84002023..50cedfbc 100644
          esp_event
          lwip
          esp_http_server
+diff --git a/main/adif/lotw_act_fetch.c b/main/adif/lotw_act_fetch.c
+index 326ad57b..3bc42199 100644
+--- a/main/adif/lotw_act_fetch.c
++++ b/main/adif/lotw_act_fetch.c
+@@ -11,6 +11,7 @@
+ #include "lotw_act.h"
+ 
+ #include "wifi.h"
++#include "eth_w5500.h"      // net_is_up(): Ethernet (W5500 PoE base) or Wi-Fi
+ #include "net/net_quiet.h"
+ #include "storage/settings.h"
+ #include "util/psram_task.h"
+@@ -170,7 +171,7 @@ static void lotw_act_task(void *arg)
+         if (on && !was_on) next_us = 0;   // just turned on: fetch now if not loaded
+         was_on = on;
+         if (!on) continue;
+-        if (!wifi_is_connected() || !wifi_time_is_valid() || net_quiet_active()) continue;
++        if (!net_is_up() || !wifi_time_is_valid() || net_quiet_active()) continue;
+         if (esp_timer_get_time() < next_us) continue;
+         bool ok = fetch_once();
+         next_us = esp_timer_get_time() + (int64_t)(ok ? REFRESH_MS : RETRY_MS) * 1000;
+diff --git a/main/adif/wavelog_pull.c b/main/adif/wavelog_pull.c
+index e2b488e9..d92c7f7f 100644
+--- a/main/adif/wavelog_pull.c
++++ b/main/adif/wavelog_pull.c
+@@ -5,6 +5,7 @@
+ #include "cloudlog_upload.h"   // cloudlog_address_ok, cloudlog_api_url
+ 
+ #include "wifi.h"
++#include "eth_w5500.h"      // net_is_up(): Ethernet (W5500 PoE base) or Wi-Fi
+ #include "net/net_quiet.h"
+ #include "storage/settings.h"
+ #include "util/psram_task.h"
+@@ -226,7 +227,7 @@ static void wavelog_task(void *arg)
+         was_on = on;
+         bool asked = s_request;
+         if (!on && !asked) continue;
+-        if (!wifi_is_connected() || !wifi_time_is_valid() || net_quiet_active()) continue;
++        if (!net_is_up() || !wifi_time_is_valid() || net_quiet_active()) continue;
+         if (!asked && esp_timer_get_time() < next_us) continue;
+         s_request = false;
+         xSemaphoreTake(s_mutex, portMAX_DELAY);
 diff --git a/main/main.c b/main/main.c
-index fce6c57f..61237ed9 100644
+index cc65f57d..ffc2bfc2 100644
 --- a/main/main.c
 +++ b/main/main.c
-@@ -84,6 +84,7 @@ static const char *TAG = "main";
+@@ -91,6 +91,7 @@ static const char *TAG = "main";
  /* The ledger macro moved to util/mem_ledger.h on 2026-10-04 - the marks
   * that matter are now outside app_main. See that header for the why. */
  #include "util/mem_ledger.h"
@@ -144,7 +188,7 @@ index fce6c57f..61237ed9 100644
  
  /* SETTLING MARKS (2026-10-04).
   *
-@@ -722,6 +723,10 @@ void app_main(void)
+@@ -732,6 +733,10 @@ void app_main(void)
      #if BENCH_WIFI_ENABLED != 0
      panadapter_wifi_start();
      MEM_LEDGER("wifi_start (hosted/SDIO)");
@@ -465,7 +509,7 @@ index 00000000..62b8858f
 +/* The address to show / announce: Ethernet's while it has one, else Wi-Fi's. */
 +const char *net_get_ip(void);
 diff --git a/main/net/ota_update.c b/main/net/ota_update.c
-index 19720a2b..e612170f 100644
+index 592550bf..adc13d31 100644
 --- a/main/net/ota_update.c
 +++ b/main/net/ota_update.c
 @@ -28,6 +28,7 @@
@@ -486,10 +530,10 @@ index 19720a2b..e612170f 100644
          return false;
      }
 diff --git a/main/net/psk_rx.c b/main/net/psk_rx.c
-index 2946b27e..e6ba5994 100644
+index 351f0d3e..d64bee26 100644
 --- a/main/net/psk_rx.c
 +++ b/main/net/psk_rx.c
-@@ -35,6 +35,7 @@
+@@ -36,6 +36,7 @@
  #include <stdlib.h>
  #include <stdio.h>
  #include <time.h>
@@ -497,7 +541,7 @@ index 2946b27e..e6ba5994 100644
  
  static const char *TAG = "psk_rx";
  
-@@ -470,7 +471,7 @@ static void psk_rx_task(void *arg)
+@@ -471,7 +472,7 @@ static void psk_rx_task(void *arg)
          settings_get_my_callsign(my_call, sizeof(my_call));
          if (!settings_get_psk_rx_en()) { s_hold = "switched off"; continue; }
          if (!my_call[0])               { s_hold = "no callsign set"; continue; }
@@ -528,10 +572,10 @@ index 3aafd99b..e74b3c72 100644
      }
  
 diff --git a/main/net/pskreporter.c b/main/net/pskreporter.c
-index cf6fabdb..1a20107a 100644
+index 5d97f3d2..05bca946 100644
 --- a/main/net/pskreporter.c
 +++ b/main/net/pskreporter.c
-@@ -34,6 +34,7 @@
+@@ -35,6 +35,7 @@
  #include "freertos/semphr.h"
  #include "lwip/sockets.h"
  #include "lwip/netdb.h"
@@ -539,10 +583,10 @@ index cf6fabdb..1a20107a 100644
  
  static const char *TAG = "pskrep";
  
-@@ -299,7 +300,7 @@ static void psk_task(void *arg)
-         settings_load_all(&s);
-         if (!s.pskreporter_en || s.sim_mode_en) continue;
-         if (!s.my_callsign[0] || !s.my_grid[0]) continue;   // receiver record needs both
+@@ -300,7 +301,7 @@ static void psk_task(void *arg)
+         settings_load_all(s);
+         if (!s->pskreporter_en || s->sim_mode_en) continue;
+         if (!s->my_callsign[0] || !s->my_grid[0]) continue;   // receiver record needs both
 -        if (!wifi_is_connected()) continue;
 +        if (!net_is_up()) continue;
  
@@ -579,10 +623,10 @@ index fed5966e..58c50c2c 100644
      int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
      if (s < 0) return -1;
 diff --git a/main/net/spots.c b/main/net/spots.c
-index b5f98430..1a320cc7 100644
+index 238b5eb8..c9fd5c8a 100644
 --- a/main/net/spots.c
 +++ b/main/net/spots.c
-@@ -41,6 +41,7 @@
+@@ -42,6 +42,7 @@
  #include <string.h>
  #include <stdlib.h>
  #include <time.h>
@@ -590,16 +634,16 @@ index b5f98430..1a320cc7 100644
  
  static const char *TAG = "spots";
  
-@@ -1171,7 +1172,7 @@ static void spots_task(void *arg)
-         was_rbn_en     = s.rbn_en;
-         was_cluster_en = s.cluster_en;
+@@ -1173,7 +1174,7 @@ static void spots_task(void *arg)
+         was_rbn_en     = s->rbn_en;
+         was_cluster_en = s->cluster_en;
  
 -        if (!wifi_is_connected()) continue;
 +        if (!net_is_up()) continue;
  
          // net_quiet: an OTA verify needs internal heap, and a POTA fetch is a
          // whole TLS session built and torn down. Skipping it costs one polling
-@@ -1413,7 +1414,7 @@ int sched_events_age_s(void)
+@@ -1415,7 +1416,7 @@ int sched_events_age_s(void)
  
  bool sched_events_request(bool force)
  {
@@ -630,10 +674,10 @@ index 0a6b51dd..0bee174e 100644
  
          /* ⛔ THE QUIET BACKGROUND DOWNLOAD IS GONE (2026-09-17). It was #239's
 diff --git a/main/net/webserver.c b/main/net/webserver.c
-index 63372164..00c71cce 100644
+index ae279a88..0aab6153 100644
 --- a/main/net/webserver.c
 +++ b/main/net/webserver.c
-@@ -112,6 +112,7 @@
+@@ -136,6 +136,7 @@
  #include "net/manual_embed.h"  // manual_embed_get - /api/manual serves the built-in manual
  #include "config_io.h"         // config_io_export / config_io_import
  #include "radio_relay.h"       // network radio source (QMX on a NAS)
@@ -641,7 +685,7 @@ index 63372164..00c71cce 100644
  #include "usb_replug.h"        // usb_replug (hidden /api/cmd recovery action)
  #include "gpio_relay.h"        // gpio_pulse - remote relay for a QMX power cycle
  #include "unit_gps/unit_gps.h" // /api/status port.gps - the PORT.A pipeline state
-@@ -822,6 +823,18 @@ static esp_err_t status_handler(httpd_req_t *req)
+@@ -864,6 +865,18 @@ static esp_err_t status_handler(httpd_req_t *req)
      // checking from another room as it is looking at the Tab5 itself.
      cJSON_AddBoolToObject  (batt, "limit",    status_charge_limit_active());
  
@@ -661,7 +705,7 @@ index 63372164..00c71cce 100644
      cJSON_AddStringToObject(wifi_obj, "ssid", wifi_get_ssid());
      cJSON_AddNumberToObject(wifi_obj, "rssi", wifi_get_rssi_dbm());
 diff --git a/main/net/wspr_self.c b/main/net/wspr_self.c
-index 8d4be507..1bfee73a 100644
+index 303886cd..ad538d92 100644
 --- a/main/net/wspr_self.c
 +++ b/main/net/wspr_self.c
 @@ -52,6 +52,7 @@
@@ -683,18 +727,18 @@ index 8d4be507..1bfee73a 100644
      /* ⛔ QUERY FIRST, THEN WAIT. The delay used to come first, so nothing
 @@ -299,7 +300,7 @@ static void wspr_self_task(void *arg)
  
-         qmx_settings_t s;
-         settings_load_all(&s);
--        if (!s.my_callsign[0] || !wifi_is_connected()) continue;
-+        if (!s.my_callsign[0] || !net_is_up()) continue;
-         fetch_once(s.my_callsign);
+         SETTINGS_ON_HEAP(s);
+         settings_load_all(s);
+-        if (!s->my_callsign[0] || !wifi_is_connected()) continue;
++        if (!s->my_callsign[0] || !net_is_up()) continue;
+         fetch_once(s->my_callsign);
      }
  }
 diff --git a/main/net/www/index.html b/main/net/www/index.html
-index d5e31221..7d66248e 100644
+index aa281ec6..29ff07e8 100644
 --- a/main/net/www/index.html
 +++ b/main/net/www/index.html
-@@ -9928,13 +9928,21 @@ async function tick() {
+@@ -10717,13 +10717,21 @@ async function tick() {
        }
      }
  
@@ -723,7 +767,7 @@ index d5e31221..7d66248e 100644
      /* QSO count + ADIF/QRZ/eQSL buttons - all hidden until there's at least
         one QSO logged (nothing to download/upload otherwise). */
 diff --git a/main/time_sync/time_sync.c b/main/time_sync/time_sync.c
-index cc2d1cdb..fc48df5c 100644
+index 67f877ff..a8c93292 100644
 --- a/main/time_sync/time_sync.c
 +++ b/main/time_sync/time_sync.c
 @@ -13,6 +13,7 @@
@@ -828,18 +872,18 @@ index 8278afc1..4e15d507 100644
  {
      // Only meaningful in FT8/FT4, and only once the radio is actually there -
 diff --git a/main/ui/sched_modal.c b/main/ui/sched_modal.c
-index a0c03912..8e277830 100644
+index 3853a397..5e652f63 100644
 --- a/main/ui/sched_modal.c
 +++ b/main/ui/sched_modal.c
-@@ -16,6 +16,7 @@
- #include "sched_modal.h"
+@@ -18,6 +18,7 @@
+ #include <strings.h>
  #include "net/spots.h"
  #include "wifi.h"
 +#include "eth_w5500.h"      // net_is_up(): Ethernet (W5500 PoE base) or Wi-Fi
  #include "ui_theme.h"
  #include "ui.h"
  #include "lvgl.h"
-@@ -189,7 +190,7 @@ static void refresh(void)
+@@ -192,7 +193,7 @@ static void refresh(void)
      if (s_lbl_empty) {
          const char *msg = NULL;
          if (row == 0) {
@@ -849,7 +893,7 @@ index a0c03912..8e277830 100644
              else if (sched_events_version() == 0) msg = "No schedule yet - press Refresh.";
              else                                msg = "Nothing scheduled in this filter.";
 diff --git a/main/util/diag_log.c b/main/util/diag_log.c
-index a8cf42cf..4eb2a7ee 100644
+index 87814bfd..e19d3d3f 100644
 --- a/main/util/diag_log.c
 +++ b/main/util/diag_log.c
 @@ -26,6 +26,7 @@
@@ -861,7 +905,7 @@ index a8cf42cf..4eb2a7ee 100644
  static const char *TAG = "diag";
  
 @@ -106,6 +107,9 @@ void diag_log_write_session_header(void)
-              s.wifi_ssid[0] ? s.wifi_ssid : "(none)",
+              s->wifi_ssid[0] ? s->wifi_ssid : "(none)",
               wifi_is_connected() ? "yes" : "no",
               wifi_get_ip(), wifi_get_rssi_dbm());
 +    ESP_LOGI(TAG, "ethernet: W5500 base=%s link=%s ip=%s mac=%s",
@@ -900,7 +944,7 @@ index b3f68261..c187ee11 100644
  #if BENCH_WIFI_BAR
          // Bench hook (see BENCH_WIFI_BAR at the top of this file): fakes a
 diff --git a/main/wifi/wifi.c b/main/wifi/wifi.c
-index be2949d4..86369e67 100644
+index 0c00b921..ee8ab2ba 100644
 --- a/main/wifi/wifi.c
 +++ b/main/wifi/wifi.c
 @@ -941,6 +941,35 @@ static void on_wifi_event(void *arg, esp_event_base_t base,

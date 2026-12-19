@@ -18,6 +18,7 @@
 // server's generic IPFIX decoder accepts (same combination WSJT-X uses:
 // SNR but no IMD, plus senderLocator when known).
 
+#include "esp_attr.h"   // EXT_RAM_BSS_ATTR
 #include "pskreporter.h"
 #include "storage/settings.h"
 #include "wifi/wifi.h"
@@ -51,7 +52,7 @@ typedef struct {
     char     grid[8];
     uint32_t freq_hz;
     int8_t   snr_db;
-    char     mode[6];     // "FT8" / "FT4" (ADIF values)
+    char     mode[6];     // "FT8" / "FT4" / "WSPR" (ADIF values)
     uint32_t utc_sec;
 } spot_t;
 
@@ -244,10 +245,10 @@ void pskreporter_spot(const char *call, const char *grid,
     // fires on something unexpected.
     if (strlen(call) >= sizeof(s_batch[0].call)) return;
 
-    qmx_settings_t s;
-    settings_load_all(&s);
-    if (!s.pskreporter_en) return;
-    if (s.sim_mode_en) return;   // phantoms must never reach the real world
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
+    if (!s->pskreporter_en) return;
+    if (s->sim_mode_en) return;   // phantoms must never reach the real world
 
     if (snr_db < -128) snr_db = -128;
     if (snr_db > 127)  snr_db = 127;
@@ -296,10 +297,10 @@ static void psk_task(void *arg)
         // Randomized 5-min cadence anchored to task start, per the spec.
         vTaskDelay(pdMS_TO_TICKS((SEND_PERIOD_S + (esp_random() % SEND_JITTER_S)) * 1000));
 
-        qmx_settings_t s;
-        settings_load_all(&s);
-        if (!s.pskreporter_en || s.sim_mode_en) continue;
-        if (!s.my_callsign[0] || !s.my_grid[0]) continue;   // receiver record needs both
+        SETTINGS_ON_HEAP(s);
+        settings_load_all(s);
+        if (!s->pskreporter_en || s->sim_mode_en) continue;
+        if (!s->my_callsign[0] || !s->my_grid[0]) continue;   // receiver record needs both
         if (!net_is_up()) continue;
 
         // Snapshot + clear the batch.
@@ -319,9 +320,9 @@ static void psk_task(void *arg)
         bool with_desc = (sends < 3) ||
                          (time(NULL) - last_desc_s >= DESC_EVERY_S);
 
-        static uint8_t dgram[DGRAM_MAX];   // single task, no reentry
+        static EXT_RAM_BSS_ATTR uint8_t dgram[DGRAM_MAX];   // single task, no reentry
         int len = build_datagram(dgram, local, n, with_desc,
-                                 s.my_callsign, s.my_grid, sw);
+                                 s->my_callsign, s->my_grid, sw);
         s_seq += (uint32_t)n;   // sequence counts REPORTS, not packets
 
         if (send_datagram(dgram, len)) {
@@ -360,15 +361,15 @@ static void psk_bench_selftest(void)
     pskreporter_spot("...",       "",     14074000u, -10, "FT8", 1770000030);  // must be dropped
     pskreporter_spot("OZ",        "JO65", 14074000u, -10, "FT8", 1770000030);  // no digit -> dropped
 
-    qmx_settings_t s;
-    settings_load_all(&s);
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
     char sw[48];
     const esp_app_desc_t *app = esp_app_get_description();
     snprintf(sw, sizeof(sw), "QMX Panadapter %s", app ? app->version : "?");
 
     static uint8_t dg[DGRAM_MAX];
     int len = build_datagram(dg, s_batch, s_batch_n, true,
-                             s.my_callsign, s.my_grid, sw);
+                             s->my_callsign, s->my_grid, sw);
     ESP_LOGI(TAG, "SELFTEST spots_accepted=%d len=%d", s_batch_n, len);
     // 32 bytes per line keeps each line well inside the log's line buffer.
     for (int i = 0; i < len; i += 32) {
@@ -395,11 +396,11 @@ void pskreporter_init(void)
         // Report the effective state at boot: it is the quickest way to tell,
         // from a user's diagnostic log, whether spotting is actually enabled
         // and why nothing is being reported (setting off, or no callsign/grid).
-        qmx_settings_t s;
-        settings_load_all(&s);
+        SETTINGS_ON_HEAP(s);
+        settings_load_all(s);
         ESP_LOGI(TAG, "PSK Reporter sender ready (id=0x%08lx) - spotting %s, call='%s' grid='%s'",
-                 (unsigned long)s_rand_id, s.pskreporter_en ? "ENABLED" : "disabled",
-                 s.my_callsign, s.my_grid);
+                 (unsigned long)s_rand_id, s->pskreporter_en ? "ENABLED" : "disabled",
+                 s->my_callsign, s->my_grid);
 #if PSK_BENCH_SELFTEST
         psk_bench_selftest();
 #endif

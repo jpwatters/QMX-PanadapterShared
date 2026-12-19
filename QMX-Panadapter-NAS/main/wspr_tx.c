@@ -70,9 +70,9 @@ static const char *TAG = "wspr_tx";
  * simulation on takes effect immediately rather than at the next boot. */
 static bool sim_active(void)
 {
-    qmx_settings_t s;
-    settings_load_all(&s);
-    return s.sim_mode_en;
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
+    return s->sim_mode_en;
 }
 
 #define WSPR_SYMBOL_PERIOD_US   682667  // 8192/12000 s, in microseconds
@@ -946,6 +946,14 @@ bool wspr_tx_arm(const wspr_tx_request_t *req, char *out_err, size_t out_err_len
     if (sim_active()) {
         ESP_LOGI(TAG, "arm: SIMULATION - skipping the Digi pre-flight, nothing will be sent");
         preflight_required = false;
+    }
+    /* ⛔ No radio, no arm (Mark N8MH, 2026-12-05). With the radio gone the arm
+     * read the mode CACHED from the lost link ("USB"), sent a mode switch to
+     * nothing and refused with "won't switch to Digi" - the wrong reason. */
+    if (preflight_required && WSPR_TX_SEND_LIVE && !cat_is_ready()) {
+        ESP_LOGW(TAG, "arm: no radio connected - not arming");
+        if (out_err) snprintf(out_err, out_err_len, "No radio connected");
+        return false;
     }
 #if !WSPR_TX_SEND_LIVE
     if (!cat_is_ready()) {

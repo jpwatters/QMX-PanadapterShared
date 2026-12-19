@@ -41,6 +41,7 @@
 #include "util/geo_coords.h"    // per-prefix coordinates for placing a station
 #include "util/country.h"       // country_display() - the ONE country-name rule, shared with the FT8/WSPR lists
 #include "util/format_freq.h"
+#include "feat/sunline.h"      // F21: grey line + NCDXF beacon schedule
 #include "storage/settings.h"
 #include "cat.h"                // cat_get_frequency() - the header's own info line
 #include "adif/adif_log.h"      // adif_log_band_for_freq() - the ONE band table, see its own comment
@@ -128,6 +129,7 @@ static bool s_active = false;
  * map can be cut back to what is live right now, which is the earlier request
  * for "a checkbox for history data". */
 static bool s_show_older = true;
+static bool s_show_bcn = false;   // F21b: NCDXF beacon sites on the map
 
 /* ⭐ HAS THE OPERATOR TAKEN OVER THE VIEW?
  *
@@ -335,11 +337,11 @@ static void update_info_line(void)
 // typed in should take effect on the very next refresh tick.
 static void refresh_own_position(void)
 {
-    qmx_settings_t s;
-    settings_load_all(&s);
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
     bool   was_have = s_have_me;
     double was_lat = s_my_lat, was_lon = s_my_lon;
-    s_have_me = s.my_grid[0] && maidenhead_to_latlon(s.my_grid, &s_my_lat, &s_my_lon);
+    s_have_me = s->my_grid[0] && maidenhead_to_latlon(s->my_grid, &s_my_lat, &s_my_lon);
     // The zoom anchor and every line start here, so the cached map is stale.
     if (s_have_me != was_have || s_my_lat != was_lat || s_my_lon != was_lon) { map_mark_dirty(); map_spots_changed(); }
 }
@@ -382,6 +384,7 @@ static void refresh_own_position(void)
 // layout path under test is the SAME one real spots take - no parallel
 // "test mode" rendering to drift out of step with it.
 static volatile bool s_test_spots_en = false;
+static void beacon_tab_update(void);   // F21, defined with its tab
 static void refresh_now(void);   // fwd - defined below, needed by the toggle right here
 
 void spot_map_view_set_test_spots(bool on)
@@ -466,6 +469,7 @@ static int gather_self_spots(self_spot_t *out, int max)
         snprintf(o->call, sizeof(o->call), "%.15s", psk[i].call);   // see the note above
         snprintf(o->mode, sizeof(o->mode), "%.7s", psk[i].mode);
         snprintf(o->grid, sizeof(o->grid), "%.6s", psk[i].grid);
+        country_note_grid(o->call, o->grid);
         o->freq_hz    = psk[i].freq_hz;
         o->snr_db     = psk[i].snr_db;
         o->heard_unix = psk[i].heard_unix;
@@ -485,6 +489,7 @@ static int gather_self_spots(self_spot_t *out, int max)
         snprintf(o->call, sizeof(o->call), "%.15s", wspr[i].call);   // see the note above
         snprintf(o->mode, sizeof(o->mode), "WSPR");
         snprintf(o->grid, sizeof(o->grid), "%.6s", wspr[i].grid);
+        country_note_grid(o->call, o->grid);
         o->freq_hz    = wspr[i].freq_hz;
         o->snr_db     = wspr[i].snr_db;
         o->heard_unix = wspr[i].heard_unix;
@@ -1180,6 +1185,45 @@ static lv_timer_t *s_map_cache_timer = NULL;
 
 static void map_mark_dirty(void) { s_map_dirty = true; }
 
+/* F21b: the 18 NCDXF/IARU beacon sites. The five on air in this 10 s slot are
+ * white and carry call and MHz; the others are small and grey. Needs no own
+ * grid. Drawn on the spot layer, so the cached coastline is not re-rendered. */
+static void map_render_beacons(lv_layer_t *layer, const lv_area_t *area)
+{
+    static const char *const MHZ[NCDXF_BANDS] = { "14", "18", "21", "24", "28" };
+    static char text[NCDXF_BEACONS][20];   // lv_draw_label keeps the pointer until the layer is drawn
+    int32_t w = lv_area_get_width(area), h = lv_area_get_height(area);
+    if (w <= 0 || h <= 0) return;
+    int64_t now = (int64_t)time(NULL);
+
+    lv_draw_rect_dsc_t dot;
+    lv_draw_rect_dsc_init(&dot);
+    dot.radius = LV_RADIUS_CIRCLE;
+    lv_draw_label_dsc_t lab;
+    lv_draw_label_dsc_init(&lab);
+    lab.font = &lv_font_montserrat_18;
+
+    for (int i = 0; i < NCDXF_BEACONS; i++) {
+        const ncdxf_beacon_t *bc = ncdxf_beacon(i);
+        int band = -1;
+        for (int k = 0; k < NCDXF_BANDS; k++)
+            if (ncdxf_on_air(now, k, NULL) == i) band = k;
+        if (band >= 0) snprintf(text[i], sizeof text[i], "%s %s", bc->call, MHZ[band]);
+        else           snprintf(text[i], sizeof text[i], "%s", bc->call);
+
+        lv_point_precise_t p = project(area, w, h, bc->lon, bc->lat);
+        int r = band >= 0 ? 7 : 4;
+        lv_area_t d = { p.x - r, p.y - r, p.x + r, p.y + r };
+        dot.bg_color = lv_color_hex(band >= 0 ? 0xFFFFFF : UI_COLOR_TEXT_MUTED);
+        lv_draw_rect(layer, &dot, &d);
+
+        lab.text = text[i];
+        lab.color = lv_color_hex(band >= 0 ? 0xFFFFFF : UI_COLOR_TEXT_MUTED);
+        lv_area_t t = { p.x + r + 3, p.y - 10, p.x + r + 140, p.y + 12 };
+        lv_draw_label(layer, &lab, &t);
+    }
+}
+
 static void map_spots_draw_cb(lv_event_t *e)
 {
     lv_obj_t *obj = lv_event_get_target(e);
@@ -1187,6 +1231,7 @@ static void map_spots_draw_cb(lv_event_t *e)
     lv_obj_get_coords(obj, &area);
     int64_t t0 = esp_timer_get_time();
     map_render_spots(lv_event_get_layer(e), &area);
+    if (s_show_bcn) map_render_beacons(lv_event_get_layer(e), &area);
     int ms = (int)((esp_timer_get_time() - t0) / 1000);
     if (ms >= 20) ESP_LOGI(TAG, "spot layer draw %d ms (%d spots)", ms, s_spot_snap_n);
 }
@@ -1205,6 +1250,38 @@ static int32_t s_map_cache_req_w = 0, s_map_cache_req_h = 0;
 // the overlay stays open, for no benefit - the budget does not change tick
 // to tick.
 static int64_t s_map_cache_retry_after_us = 0;
+
+/* F21: grey line. Darken every cache pixel on the night side of the terminator.
+ * Per COLUMN, not per pixel: sunline_terminator_lat() gives the boundary
+ * latitude for one longitude, project() turns it into a row, and the rows
+ * from there to the pole are halved in brightness. 1140 columns, one atan
+ * each. The inverse of project() for x is done here because zoom and pan
+ * scale about the anchor (see project()). A clock that is not set yet
+ * (before 2020) draws no shade: a wrong terminator is worse than none. */
+static void map_shade_night(const lv_area_t *local)
+{
+    time_t now = time(NULL);
+    if (now < 1577836800 || !s_map_cache_buf) return;
+    float slat, slon;
+    sunline_subsolar((int64_t)now, &slat, &slon);
+    int32_t cw = s_map_cache_w, ch = s_map_cache_h;
+    float ax = ((s_have_me ? (float)s_my_lon : 0.0f) + 180.0f) / 360.0f;
+    for (int32_t x = 0; x < cw; x++) {
+        float wx = ((float)x + 0.5f) / (float)cw;
+        if (s_map_zoom > 1.0f) wx = ax + (wx - ax - s_map_pan_dx) / s_map_zoom;
+        float lon = wx * 360.0f - 180.0f;
+        bool south;
+        float tl = sunline_terminator_lat(slat, slon, lon, &south);
+        int32_t yt = project(local, cw, ch, lon, tl).y;
+        int32_t y0 = south ? yt : 0, y1 = south ? ch - 1 : yt;
+        if (y0 < 0) y0 = 0;
+        if (y1 > ch - 1) y1 = ch - 1;
+        for (int32_t y = y0; y <= y1; y++) {
+            uint16_t *px = (uint16_t *)(s_map_cache_buf + (size_t)y * s_map_cache_stride) + x;
+            *px = (uint16_t)((*px >> 1) & 0x7BEF);
+        }
+    }
+}
 
 static void map_cache_rebuild(void)
 {
@@ -1304,6 +1381,7 @@ static void map_cache_rebuild(void)
     lv_canvas_fill_bg(s_map_bg_obj, lv_color_hex(0x0a0d10), LV_OPA_COVER);
     lv_area_t local = { 0, 0, s_map_cache_w - 1, s_map_cache_h - 1 };
     map_render_coast(&local);
+    map_shade_night(&local);
     lv_obj_invalidate(s_map_bg_obj);   // the buffer was written behind LVGL's back
     s_map_dirty = false;
     // Temporary-but-harmless: rare (zoom/pan only) and the number that
@@ -2006,6 +2084,102 @@ static void update_conditions_tables(const band_conditions_t *c)
     }
 }
 
+/* ---- F21: NCDXF/IARU beacon clock tab ------------------------------------
+ * Five rows, one per beacon band. Each row shows who is on air NOW and the
+ * seconds left in the 10 s slot; a tap tunes the radio to the band's beacon
+ * frequency. Rows are buttons 88 px high (about 7.5 mm), the label columns are
+ * fixed width so the numbers do not jump when a call sign changes. */
+#define BCN_ROW_H 88
+static lv_obj_t *s_bcn_row[NCDXF_BANDS];
+static bool s_bcn_has[NCDXF_BANDS];
+static lv_obj_t *s_bcn_call[NCDXF_BANDS], *s_bcn_place[NCDXF_BANDS], *s_bcn_secs[NCDXF_BANDS];
+
+/* The five beacon bands, as the QMX names them in its band list. bench1's QMX
+ * reports 60/40/30/20/17/15 m only: a write of 28.200 MHz is answered with a
+ * stray 4.2085 MHz (measured in the capture, 3 of 3 taps), so a band the radio
+ * lacks is never sent - the row is dimmed and a tap says why. */
+static const char *const k_bcn_band_name[NCDXF_BANDS] = { "20m", "17m", "15m", "12m", "10m" };
+
+static void bcn_row_cb(lv_event_t *e)
+{
+    int band = (int)(intptr_t)lv_event_get_user_data(e);
+    if (band < 0 || band >= NCDXF_BANDS) return;
+    if (!cat_radio_has_band(k_bcn_band_name[band])) {
+        char m[48];
+        snprintf(m, sizeof m, "This radio has no %s band", k_bcn_band_name[band]);
+        ui_toast(m);
+        return;
+    }
+    cat_set_frequency(ncdxf_khz[band] * 1000u);   // RX only: the retune keys nothing
+}
+
+static void build_beacon_tab(lv_obj_t *tab)
+{
+    lv_obj_set_flex_flow(tab, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_all(tab, 16, 0);
+    lv_obj_set_style_pad_row(tab, 10, 0);
+    lv_obj_clear_flag(tab, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = lv_label_create(tab);
+    lv_label_set_text(title, "NCDXF beacons on air now - tap a band to tune");
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(UI_COLOR_ACCENT_GOLD), 0);
+
+    for (int b = 0; b < NCDXF_BANDS; b++) {
+        lv_obj_t *r = lv_button_create(tab);
+        s_bcn_row[b] = r;
+        lv_obj_set_size(r, lv_pct(100), BCN_ROW_H);
+        lv_obj_set_style_bg_color(r, lv_color_hex(UI_COLOR_SURFACE_RAISED), 0);
+        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(r, 20, 0);
+        lv_obj_add_event_cb(r, bcn_row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)b);
+        s_bcn_has[b] = true;
+
+        char f[24];
+        snprintf(f, sizeof f, "%u.%03u", (unsigned)(ncdxf_khz[b] / 1000), (unsigned)(ncdxf_khz[b] % 1000));
+        lv_obj_t *lf = lv_label_create(r);
+        lv_label_set_text(lf, f);
+        lv_obj_set_width(lf, 150);
+        lv_obj_set_style_text_font(lf, &lv_font_montserrat_28, 0);
+
+        s_bcn_call[b] = lv_label_create(r);
+        lv_obj_set_width(s_bcn_call[b], 170);
+        lv_obj_set_style_text_font(s_bcn_call[b], &lv_font_montserrat_28, 0);
+        lv_obj_set_style_text_color(s_bcn_call[b], lv_color_hex(UI_COLOR_ACCENT_GOLD), 0);
+
+        s_bcn_place[b] = lv_label_create(r);
+        lv_obj_set_width(s_bcn_place[b], 230);
+        lv_obj_set_style_text_font(s_bcn_place[b], &lv_font_montserrat_24, 0);
+
+        s_bcn_secs[b] = lv_label_create(r);
+        lv_obj_set_width(s_bcn_secs[b], 70);
+        lv_obj_set_style_text_font(s_bcn_secs[b], &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_color(s_bcn_secs[b], lv_color_hex(UI_COLOR_TEXT_SECONDARY), 0);
+    }
+}
+
+static void beacon_tab_update(void)
+{
+    if (!s_tabview || lv_tabview_get_tab_active(s_tabview) != 3) return;   // BCN is the 4th tab
+    int64_t now = (int64_t)time(NULL);
+    for (int b = 0; b < NCDXF_BANDS; b++) {
+        bool has = cat_radio_has_band(k_bcn_band_name[b]);
+        if (s_bcn_row[b] && has != s_bcn_has[b]) {
+            s_bcn_has[b] = has;
+            lv_obj_set_style_opa(s_bcn_row[b], has ? LV_OPA_COVER : LV_OPA_40, 0);
+        }
+        int left = 0;
+        const ncdxf_beacon_t *bc = ncdxf_beacon(ncdxf_on_air(now, b, &left));
+        if (!bc || !s_bcn_call[b]) continue;
+        char t[16];
+        snprintf(t, sizeof t, "%d s", left);
+        lv_label_set_text(s_bcn_call[b], bc->call);
+        lv_label_set_text(s_bcn_place[b], bc->place);
+        lv_label_set_text(s_bcn_secs[b], t);
+    }
+}
+
 static void build_conditions_tab(lv_obj_t *tab)
 {
     lv_obj_set_flex_flow(tab, LV_FLEX_FLOW_ROW);
@@ -2138,6 +2312,7 @@ static void tabview_changed_cb(lv_event_t *e)
     (void)e;
     if (!s_tabview) return;
     uint32_t active = lv_tabview_get_tab_active(s_tabview);
+    beacon_tab_update();   // F21: fill the BCN rows now, not at the next 1 s tick
 
     /* ⛔ NO SWIPE OFF THE MAP. The whole map page is a pan surface, so a drag
      * across it is nearly always someone moving the map - and a tabview changes
@@ -2208,6 +2383,12 @@ static void older_cb(lv_event_t *e)
 {
     s_show_older = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
     refresh_now();
+}
+
+static void bcn_show_cb(lv_event_t *e)
+{
+    s_show_bcn = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    if (s_map_obj) lv_obj_invalidate(s_map_obj);
 }
 
 #define FILTER_ROW_BOX_SZ 31
@@ -2487,6 +2668,12 @@ static void build_settings_drawer(lv_obj_t *parent)
     // already tight on vertical room. The checkbox's own label still says
     // "Older >30 min", which carries the same meaning on its own.
     add_filter_checkbox(sb, "Older >30 min", UI_COLOR_TEXT_SECONDARY, older_cb);
+    {   // F21b: off until ticked - the builder's rows start checked
+        lv_obj_t *row = add_filter_checkbox(sb, "Beacons", UI_COLOR_TEXT_SECONDARY, bcn_show_cb);
+        lv_obj_remove_state(row, LV_STATE_CHECKED);
+        filter_box_paint(lv_obj_get_child(row, 1), s_show_bcn);
+        if (s_show_bcn) lv_obj_add_state(row, LV_STATE_CHECKED);
+    }
 
     /* Says what the dimming MEANS. The map draws older spots at a third of the
      * opacity in the same source colour, which is only readable as "older" if
@@ -2808,6 +2995,18 @@ static void refresh_timer_cb(lv_timer_t *t)
         int64_t m = (int64_t)time(NULL) / 60;
         if (m != s_last_age_min) { s_last_age_min = m; if (s_map_obj) lv_obj_invalidate(s_map_obj); }
     }
+    // F21: the terminator moves 1 deg in 4 minutes; re-render every 5.
+    {
+        static int64_t s_last_shade = -1;
+        int64_t m5 = (int64_t)time(NULL) / 300;
+        if (m5 != s_last_shade) { s_last_shade = m5; map_mark_dirty(); }
+    }
+    beacon_tab_update();
+    if (s_show_bcn && s_map_obj) {   // F21b: the on-air five move every 10 s
+        static int64_t s_bcn_slot = -1;
+        int64_t slot = (int64_t)time(NULL) / 10;
+        if (slot != s_bcn_slot) { s_bcn_slot = slot; lv_obj_invalidate(s_map_obj); }
+    }
 
     static EXT_RAM_BSS_ATTR rbn_self_spot_t rbn[100];   // NOT internal .bss - see the note above gather_self_spots()
     int rn = rbn_self_spots_get(rbn, 100);
@@ -3011,9 +3210,8 @@ void spot_map_view_init(lv_obj_t *parent)
      * alongside s_grid_warn. */
     s_audio_warn = lv_label_create(s_overlay);
     lv_label_set_text(s_audio_warn,
-        LV_SYMBOL_WARNING " Held off while anyone is listening - "
-        "turn RX audio off, and stop any browser listening, to collect "
-        "spots again");
+        LV_SYMBOL_WARNING " Spots held off while a browser is listening - "
+        "close the web audio to collect spots");
     lv_obj_set_style_text_font(s_audio_warn, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(s_audio_warn, lv_color_hex(0xFFA040), 0);
     lv_obj_set_style_bg_color(s_audio_warn, lv_color_hex(0x1a1206), 0);
@@ -3277,6 +3475,10 @@ void spot_map_view_init(lv_obj_t *parent)
     lv_obj_t *tab_cond = lv_tabview_add_tab(tv, "PROP");
     build_conditions_tab(tab_cond);
 
+    // F21: fourth tab, after PROP. BCN = beacons (the 140 px bar fits 3-4 letters).
+    lv_obj_t *tab_bcn = lv_tabview_add_tab(tv, "BCN");
+    build_beacon_tab(tab_bcn);
+
     // Tab bar colouring, to match the rest of the app's palette rather than
     // LVGL's stock grey - lv_tabview_add_tab() builds each tab as a plain
     // lv_button+lv_label pair (not a buttonmatrix, see lv_tabview.c), so the
@@ -3419,6 +3621,7 @@ void spot_map_view_show(void)
     // order". An overlay has to raise itself every time it is shown.
     lv_obj_move_foreground(s_overlay);
     s_active = true;
+    rx_audio_map_claim(true);   /* the speaker steps aside while the SelfSpotter is open */
     if (s_refresh_timer) lv_timer_resume(s_refresh_timer);
     if (s_pinch_timer) lv_timer_resume(s_pinch_timer);
     map_mark_dirty();
@@ -3431,6 +3634,7 @@ void spot_map_view_hide(void)
 {
     if (!s_overlay) return;
     s_active = false;
+    rx_audio_map_claim(false);   /* and comes back when it closes */
     if (s_refresh_timer) lv_timer_pause(s_refresh_timer);
     if (s_pinch_timer) lv_timer_pause(s_pinch_timer);
     if (s_map_cache_timer) lv_timer_pause(s_map_cache_timer);

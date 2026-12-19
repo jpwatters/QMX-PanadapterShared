@@ -13,7 +13,7 @@ The entire app is controlled via **one-finger swipes from screen edges** and **t
 
 | Gesture | From | Effect |
 |---|---|---|
-| Swipe → | **Left edge** | Open the **page picker** - tap Panadapter, CW, RTTY, FT8, FT4, JS8 or WSPR (CW only when enabled - see [CW](../guide/cw.md)) |
+| Swipe → | **Left edge** | Open the **page picker** - tap a mode tile (CW only when enabled - see [CW](../guide/cw.md)) |
 | Swipe ← | **Right edge** | Open settings drawer |
 | Swipe ↑ | **Bottom edge** | Open memory channel picker |
 
@@ -22,6 +22,18 @@ From **v1.26.0** a **tap on the left or right grip** opens the same thing as the
 swipe, as a Bluetooth mouse click always did. From **v2.0.2** a tap on the
 bottom grip opens the memory channel picker, and on the SelfSpotter map a tap on
 the right grip opens its drawer.
+
+**The page picker is a wall of mode tiles.** It fills the screen. Each of the 12 modes has one tile, and the tiles are colour-coded in four groups: Operate (Panadapter, CW), Weak signal (FT8, FT4, JS8, WSPR), Keyboard text (RTTY, PSK31/63, Olivia) and Pictures and charts (SSTV, WeFax, NavTex). One tap on a tile opens that mode and closes the picker. A small gold dot marks the page you came from. The CW tile is dimmed and does not react while the CW page is switched off. There is no close button: you always pick one of the tiles, and the tile of the current page keeps you where you are.
+
+| Group | Tiles | Picture on the tile |
+|---|---|---|
+| **Operate** | Panadapter, CW | A spectrum with three signals over a waterfall; the Morse for CQ |
+| **Weak signal** | FT8, FT4, JS8, WSPR | Three transmit slots of 8 tones (FT8 and FT4); lines of text (JS8); thin wandering traces (WSPR) |
+| **Keyboard text** | RTTY, PSK31/63, Olivia | Lines of text |
+| **Pictures and charts** | SSTV, WeFax, NavTex | A landscape picture (SSTV); the northern hemisphere seen from the pole (WeFax); lines of text (NavTex) |
+
+Each tile has a pictogram left of the mode name. The name has the colour of the page's `MODE:` title. The frame has the colour of the group, and a legend under the tiles names the four groups. The picker opens from the left-edge swipe, from a tap on the left grip, and from a tap on the **MODE:** title of the CW, FT8, FT4, WSPR, RTTY, PSK31/63, Olivia, SSTV, WeFax and NavTex pages. The Panadapter has no title. On the JS8 page the title opens the submode list.
+
 
 !!! note "There is no top-edge swipe any more"
     Earlier versions opened the [spot map](../guide/spot-map.md) with a swipe

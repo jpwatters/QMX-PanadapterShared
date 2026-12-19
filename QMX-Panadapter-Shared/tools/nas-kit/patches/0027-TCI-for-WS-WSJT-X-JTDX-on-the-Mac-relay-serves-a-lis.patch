@@ -1,7 +1,7 @@
-From 1155c2d93ed739b55677106945e994d5d57c4664 Mon Sep 17 00:00:00 2001
+From f5d18e637cc0b27b92408ee9f0db168cfb4d4d5d Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 18 Oct 2026 10:00:00 -0500
-Subject: [PATCH 27/54] TCI for WS / WSJT-X / JTDX on the Mac; relay serves a
+Subject: [PATCH 27/55] TCI for WS / WSJT-X / JTDX on the Mac; relay serves a
  listen-only I/Q copy on 7357
 
 WS and WSJT-X on macOS could not open the bridge's pseudo-terminal serial
@@ -7823,7 +7823,7 @@ z7*Z@31#<2GZ^fSm|MH9W+oki5lV7WoEPMTt_>t$2Z`0HN5&e<m|NQ1)|MB|YA5r`(
 Qjgt(|{R+d{sPpUp1lf|!cmMzZ
 
 diff --git a/README.md b/README.md
-index 4a121a43..827227af 100644
+index aa583af9..9331cbee 100644
 --- a/README.md
 +++ b/README.md
 @@ -10,7 +10,7 @@ Here’s what the QMX+ PanadapterShared adds on top of upstream QMX-Panadapter,

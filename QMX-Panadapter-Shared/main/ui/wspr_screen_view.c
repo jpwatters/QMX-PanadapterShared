@@ -21,6 +21,8 @@
 #include "util/dxcc.h"
 #include "util/country.h"
 #include "wspr_tx.h"
+#include "ft8_tx.h"     /* the station SWR latch */
+#include "wspr_sched.h"   /* TX cycles pick their hop band */
 #include <math.h>
 #include "esp_timer.h"
 #include "storage/settings.h"
@@ -158,6 +160,10 @@ static lv_obj_t *s_lbl_tone;       /* TX tone: random, or the pinned value - tap
  * invisible is a protection you cannot trust", as the comment that added it
  * says; a warning clipped off the end of a button is invisible.
  *
+ * FULL PWR GOES ON ITS OWN LINE (operator, 2026-12-11): "TX ON next 3:37
+ * FULL PWR" was wider than the button even at 18 pt, so stepping the font down
+ * clipped it again at both ends. The fit below measures both lines.
+ *
  * So the label MEASURES itself and steps the font down until it fits, rather
  * than anybody counting characters again. The short, common strings keep 28 pt
  * and look exactly as before; only the long ones shrink. A new string can never
@@ -179,7 +185,9 @@ static void tx_label_fit(const char *txt)
 
     const lv_font_t *chosen = kFonts[sizeof(kFonts) / sizeof(kFonts[0]) - 1];
     for (size_t i = 0; i < sizeof(kFonts) / sizeof(kFonts[0]); i++) {
-        if (lv_text_get_width(txt, (uint32_t)strlen(txt), kFonts[i], 0) <= avail) {
+        lv_point_t sz;
+        lv_text_get_size(&sz, txt, kFonts[i], 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        if (sz.x <= avail && sz.y <= lv_obj_get_height(s_btn_tx)) {
             chosen = kFonts[i];
             break;
         }
@@ -362,8 +370,9 @@ void wspr_screen_view_freq_style_changed(void)
  * The space it freed is spent on AIR, not on more content. Packed by measured
  * line height (montserrat_18 is 21 px a line, montserrat_22 is 26):
  *   BEST DX  : heading 258..279, value  280..306
- *   WSPRNET  : 330..408 - THREE lines, because "N of M publishable" wraps at
- *              the 150 px the Clear button leaves it
+ *   WSPRNET  : 330..408 - THREE lines, because the old "N of M publishable"
+ *              wrapped at the 150 px the Clear button leaves it; "N calls
+ *              heard" is shorter, the space is kept
  *   TONE     : 430..456
  *   PA       : 494..520, measured W/SWR 520..546   (anchored to the button)
  *   TX       : 552..608
@@ -374,7 +383,7 @@ void wspr_screen_view_freq_style_changed(void)
 #define EX_TX_Y   (MID_H - 72)
 /* ⚠ BAND HOP SITS AT THE BOTTOM, and the gap above it is not slack.
  * The wsprnet line above wraps to TWO lines once the counts reach two digits
- * ("wsprnet: off - 12 of 25 calls confirmed"), and at 506 the second line
+ * ("wsprnet: off - 12 of 25 calls confirmed", old wording), and at 506 the second line
  * printed straight through the BAND HOP heading. Anchored to the panel's
  * bottom instead of stacked below its neighbour, so a line that grows can
  * never reach it. */
@@ -597,6 +606,7 @@ static int64_t   s_dial_settle_us = 0;
  * the tick. The S column is drawn from wspr_rx_mark_for_freq(), so a new set of
  * marks makes every row stale. */
 static uint32_t  s_rows_marks_seq = 0;
+static bool      s_rows_tx = false;
 static lv_obj_t *s_bp_panel;                 /* NULL when closed */
 static lv_obj_t *s_bp_row[N_BANDS];
 static int       s_bp_n;
@@ -679,9 +689,9 @@ static void bp_open(void)
     lv_obj_clear_flag(s_bp_panel, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_move_foreground(s_bp_panel);
 
-    qmx_settings_t cs;
-    settings_load_all(&cs);
-    const uint32_t cur = cs.wspr_dial_hz;
+    SETTINGS_ON_HEAP(cs);
+    settings_load_all(cs);
+    const uint32_t cur = cs->wspr_dial_hz;
     for (int k = 0; k < s_bp_n; k++) {
         lv_obj_t *r = lv_obj_create(s_bp_panel);
         lv_obj_set_size(r, EX_W - 16, BP_ROW_H - 2);
@@ -720,9 +730,9 @@ static void bp_open(void)
 static void bp_button_refresh(void)
 {
     if (!s_lbl_dial) return;
-    qmx_settings_t bs;
-    settings_load_all(&bs);
-    const uint32_t hz = bs.wspr_dial_hz;
+    SETTINGS_ON_HEAP(bs);
+    settings_load_all(bs);
+    const uint32_t hz = bs->wspr_dial_hz;
     const char *bn = wspr_band_name_for_dial(hz);
     char fs[20], t[44];
     format_freq_hz(hz, g_freq_style, fs, sizeof(fs));
@@ -903,8 +913,8 @@ static void hop_modal_open_cb(lv_event_t *e)
         ch[i].name = kBands[idx[i]].name;
         ch[i].bit  = idx[i];            /* the mask indexes the FULL table */
     }
-    qmx_settings_t hs;
-    settings_load_all(&hs);
+    SETTINGS_ON_HEAP(hs);
+    settings_load_all(hs);
     /* Says how it works, in the order the questions actually arise. The
      * operator asked all three of these, which is the sign the window was
      * showing controls without explaining them:
@@ -918,7 +928,7 @@ static void hop_modal_open_cb(lv_event_t *e)
         "\n"
         "Fewer than two ticked means no hopping at all: the band\n"
         "selector on the page decides, and the radio stays there.",
-        ch, n, hs.wspr_hop_mask, hop_mask_changed, hop_picker_closed, hop_picker_extra);
+        ch, n, hs->wspr_hop_mask, hop_mask_changed, hop_picker_closed, hop_picker_extra);
 }
 
 /* Opened from the settings drawer now that the button has moved off this page.
@@ -935,8 +945,8 @@ void wspr_screen_view_open_hop_picker(void)
 static void hop_button_refresh(void)
 {
     if (!s_lbl_hop) return;
-    qmx_settings_t hs;
-    settings_load_all(&hs);
+    SETTINGS_ON_HEAP(hs);
+    settings_load_all(hs);
 
     uint8_t bands[16];
     int n = wspr_bands_available(bands, (int)sizeof(bands));
@@ -944,7 +954,7 @@ static void hop_button_refresh(void)
     size_t off = 0;
     int ticked = 0;
     for (int i = 0; i < n && off < sizeof(t) - 8; i++) {
-        if (!(hs.wspr_hop_mask & (1u << bands[i]))) continue;
+        if (!(hs->wspr_hop_mask & (1u << bands[i]))) continue;
         ticked++;
         off += (size_t)snprintf(t + off, sizeof(t) - off, "%s%s",
                                 ticked > 1 ? " " : "", kBands[bands[i]].name);
@@ -1042,16 +1052,15 @@ static void build_left_extras(void)
     lv_obj_add_event_cb(s_lbl_tone, tone_label_cb, LV_EVENT_CLICKED, NULL);
     tx_tone_label_refresh();
 
-    /* ---- Clear, beside the confirmed line ----
+    /* ---- Clear, beside the wsprnet line ----
      *
      * Samuel W7STF asked for it exactly here: "a button, perhaps below the
      * stations per cycle and to the right of xx/yy confirmed, for clearing the
      * decodes".
      *
      * ⛔ IT CLEARS THE RING, WHICH IS ALSO THE UPLOAD QUEUE. Anything not yet
-     * published to wsprnet goes with it, and the heard-more-than-once gate is
-     * computed from the same ring - so clearing resets which stations are
-     * confirmed, not just what is on screen. That is why it asks first: a
+     * published to wsprnet goes with it, not just what is on screen. That is
+     * why it asks first: a
      * mis-tap should not silently discard spots the operator was waiting to
      * publish. Same two-tap arming the ADIF delete-all uses. */
     s_btn_clr = lv_btn_create(s_container);
@@ -1120,6 +1129,66 @@ static void build_left_extras(void)
 
 static int64_t s_hop_done_cycle = -1;
 
+/* Hold band / Next band (Mark N8MH, 2026-12-13). Hold keeps the current band,
+ * transmit cycles included. Next hops once at the next cycle, held or not.
+ * Both are forgotten when hopping is switched off. RAM only. */
+static volatile bool s_hop_hold;
+static volatile bool s_hop_next;
+
+/* For the page and the web: is hopping on, and are Hold / Next in force. */
+bool wspr_screen_view_hop_state(bool *held, bool *next_pending)
+{
+    const uint16_t mask = settings_get_wspr_hop_mask();
+    uint8_t idx[16];
+    const int n = wspr_bands_available(idx, (int)sizeof(idx));
+    int ticked = 0;
+    for (int i = 0; i < n; i++) if (mask & (1u << idx[i])) ticked++;
+    const bool on = ticked >= 2;
+    if (!on) s_hop_hold = s_hop_next = false;
+    if (held)         *held = s_hop_hold;
+    if (next_pending) *next_pending = s_hop_next;
+    return on;
+}
+
+void wspr_screen_view_hop_set_hold(bool hold)
+{
+    s_hop_hold = hold;
+    ESP_LOGI(TAG, "band hop %s", hold ? "held on this band" : "resumed");
+}
+
+void wspr_screen_view_hop_request_next(void)
+{
+    s_hop_next = true;
+    ESP_LOGI(TAG, "next band asked for by the operator");
+}
+
+static band_hop_btns_t s_hop_btns;
+static lv_obj_t *s_list;          /* the decode list, declared again below */
+
+static void hop_btns_refresh(void)
+{
+    bool held = false, next = false;
+    const bool on = wspr_screen_view_hop_state(&held, &next);
+    if (band_hop_btns_paint(&s_hop_btns, on, held, next) && s_list)
+        lv_obj_set_height(s_list, MID_H - LIST_Y - 34 - (on ? BAND_HOP_STRIP_H : 0));
+}
+
+static void hop_hold_cb(lv_event_t *e)
+{
+    (void)e;
+    bool held = false;
+    wspr_screen_view_hop_state(&held, NULL);
+    wspr_screen_view_hop_set_hold(!held);
+    hop_btns_refresh();
+}
+
+static void hop_next_cb(lv_event_t *e)
+{
+    (void)e;
+    wspr_screen_view_hop_request_next();
+    hop_btns_refresh();
+}
+
 static void hop_maybe(void)
 {
     /* ⛔ ONLY WHILE THE WSPR RECEIVER IS ACTUALLY RUNNING (Dirk DK7CVD,
@@ -1141,12 +1210,13 @@ static void hop_maybe(void)
      * through all three - which is exactly what he asked for the first time. */
     if (!wspr_rx_running()) return;
 
-    qmx_settings_t hs;
-    settings_load_all(&hs);
-    if (!hs.wspr_hop_en) return;
-
-    const uint16_t mask = hs.wspr_hop_mask;
-    if (__builtin_popcount(mask) < 2) return;
+    SETTINGS_ON_HEAP(hs);
+    settings_load_all(hs);
+    const uint16_t mask = hs->wspr_hop_mask;
+    if (!hs->wspr_hop_en || __builtin_popcount(mask) < 2) {
+        s_hop_hold = s_hop_next = false;
+        return;
+    }
 
     /* The reachability test below reads s_avail, which is filled when the page
        is BUILT. Now that hopping runs with the page hidden - and the page is
@@ -1160,21 +1230,57 @@ static void hop_maybe(void)
     const int64_t next_cycle = (int64_t)(now / 120) + 1;
     if ((now % 120) < (120 - HOP_LEAD_SEC)) return;
     if (s_hop_done_cycle == next_cycle) return;  /* already hopped for it */
+    const bool manual = s_hop_next;
+    if (s_hop_hold && !manual) return;
+
+    /* ⛔ A TRANSMIT CYCLE PICKS ITS OWN BAND - see wspr_sched_tx_band_slot().
+     * Mark N8MH, QDX build 21 (2026-12-05): 80/60/40/30/20 ticked, stay 1,
+     * 1 tx + 4 rx. The hop period and the TX period were both 5 cycles, so
+     * every burst after the first went out on 20 m and the other four bands
+     * never transmitted. The hop itself was fine; the two UTC grids were
+     * locked together. Bypasses the stay gate on purpose: the stay is a
+     * receive dwell, and the rotation below carries on from wherever this
+     * leaves the radio. The single forced first burst is not predicted here
+     * and goes out on whatever band is current. */
+    if (!manual && hs->wspr_tx_en && hs->wspr_tx_cycles > 0 &&
+        wspr_sched_is_tx_cycle(next_cycle, hs->wspr_tx_cycles, hs->wspr_rx_cycles)) {
+        int list[N_BANDS], n = 0;
+        for (int i = 0; i < N_BANDS; i++) {
+            if (!(mask & (1u << i))) continue;
+            for (int k = 0; k < s_navail; k++)
+                if (s_avail[k] == i) { list[n++] = i; break; }
+        }
+        s_hop_done_cycle = next_cycle;
+        if (n < 1) return;
+        const int i = list[wspr_sched_tx_band_slot(next_cycle, hs->wspr_tx_cycles,
+                                                   hs->wspr_rx_cycles, n)];
+        if (kBands[i].dial_hz == hs->wspr_dial_hz) return;
+        settings_set_wspr_dial_hz(kBands[i].dial_hz);
+        wspr_rx_wf_floor_reset();
+        cat_set_frequency_forced(kBands[i].dial_hz);
+        ui_update_frequency(kBands[i].dial_hz);
+        bp_button_refresh();
+        ESP_LOGI(TAG, "band hop -> %sm (%lu Hz) for the TX cycle starting in %llds",
+                 kBands[i].name, (unsigned long)kBands[i].dial_hz,
+                 (long long)(120 - (now % 120)));
+        return;
+    }
+
     /* Stay on each band for N cycles (operator, 2026-11-26: "wspr band hopping
      * does not make sense if it is only one cycle for each stay-window"). The
      * hop is on a cycle count that is a multiple of N since the epoch, so every
      * Tab5 with the same setting hops together. N = 1 is the old behaviour. */
     {
-        const int stay = (hs.wspr_hop_stay_cycles >= 1 && hs.wspr_hop_stay_cycles <= 30)
-                       ? hs.wspr_hop_stay_cycles : 1;
-        if (next_cycle % stay != 0) return;
+        const int stay = (hs->wspr_hop_stay_cycles >= 1 && hs->wspr_hop_stay_cycles <= 30)
+                       ? hs->wspr_hop_stay_cycles : 1;
+        if (!manual && next_cycle % stay != 0) return;
     }
 
     /* Next ticked band AFTER the current one, wrapping - so the rotation is the
      * table's order and an operator can predict where it goes next. */
     int cur = -1;
     for (int i = 0; i < N_BANDS; i++)
-        if (kBands[i].dial_hz == hs.wspr_dial_hz) { cur = i; break; }
+        if (kBands[i].dial_hz == hs->wspr_dial_hz) { cur = i; break; }
 
     int pick = -1;
     for (int step = 1; step <= N_BANDS; step++) {
@@ -1190,12 +1296,13 @@ static void hop_maybe(void)
         pick = i;
         break;
     }
-    if (pick < 0 || kBands[pick].dial_hz == hs.wspr_dial_hz) {
+    if (pick < 0 || kBands[pick].dial_hz == hs->wspr_dial_hz) {
         s_hop_done_cycle = next_cycle;
         return;
     }
 
     s_hop_done_cycle = next_cycle;
+    s_hop_next = false;
     settings_set_wspr_dial_hz(kBands[pick].dial_hz);
     wspr_rx_wf_floor_reset();   /* the new band has its own noise floor */
     /* ⭐ AND TELL THE TOP BAR. John W5JSS, 2026-09-25: the WSPR page showed
@@ -1260,9 +1367,8 @@ static void refresh_left_extras(void)
      * missing from /api/settings, and this) - a status line must READ state,
      * never restate what someone believed when they typed it.
      *
-     * The confirmed count stays, because it is the part the operator cannot
-     * get anywhere else: how many of the calls heard are eligible under the
-     * heard-more-than-once rule that gates publication. */
+     * The calls-heard count stays below it (it was "N of M publishable" until
+     * the heard-twice gate was removed 2026-12-03). */
     /* The KM/MI heading follows the setting, which can change from the web
        while this page is open. Cheap: it returns at once unless the unit
        actually moved. */
@@ -1278,7 +1384,6 @@ static void refresh_left_extras(void)
 
     if (s_lbl_net) {
         char t[96];
-        const int rpt = wspr_spots_repeat_calls();
         const int all = wspr_spots_unique_calls();
         /* ⚠ TWO LINES, AND THE WIDTH IS PART OF THE CONTRACT. The panel is
          * 340 px at 22 pt - about 28 characters - and this label sits directly
@@ -1288,16 +1393,12 @@ static void refresh_left_extras(void)
          * line already caused once when its counts reached double figures.
          * Both halves are kept short at the source rather than trimmed here:
          * see the note beside s_status in wsprnet.c. */
-        /* ⭐ "confirmed" ALONE MEANT NOTHING - Samuel W7STF had to ask what it
-         * was ("what is the meaning of the display for xx/yy confirmed?").
-         * It is the publication gate: a call is only sent to wsprnet once it
-         * has been heard more than once, so this is how many of the calls
-         * heard are eligible. "publishable" names the consequence rather than
-         * the internal state - and it also answers his OTHER question, why
-         * wspr.rocks shows fewer unique calls than this screen says we heard.
-         * The two numbers are the two ends of this one line. */
-        snprintf(t, sizeof(t), "wsprnet: %s\n%d of %d publishable",
-                 wsprnet_status(), rpt, all);
+        /* "N of M publishable" (Samuel W7STF asked what "confirmed" meant)
+         * described the heard-twice gate. The gate is gone (2026-12-03, see
+         * wspr_spots.h): every decode is published, so the line is just the
+         * number of distinct calls heard. */
+        snprintf(t, sizeof(t), "wsprnet: %s\n%d calls heard",
+                 wsprnet_status(), all);
         lv_label_set_text(s_lbl_net, t);
     }
 }
@@ -1355,9 +1456,18 @@ static uint32_t s_mismatch_page_hz;
 static void tx_toggle_cb(lv_event_t *e)
 {
     (void)e;
-    qmx_settings_t st;
-    settings_load_all(&st);
-    const bool turning_off = st.wspr_tx_en;
+    SETTINGS_ON_HEAP(st);
+    settings_load_all(st);
+    const bool turning_off = st->wspr_tx_en;
+
+    /* The SWR latch blocks every TX. A tap clears it, as on the FT8 page, and
+     * leaves transmit OFF: the operator checks the antenna, then switches on. */
+    if (ft8_tx_swr_tripped(NULL)) {
+        ESP_LOGI(TAG, "SWR trip indicator tapped - clearing latch, WSPR TX off");
+        ft8_tx_clear_swr_trip();
+        settings_set_wspr_tx_en(false);
+        return;
+    }
 
     if (!turning_off && wspr_band_uncalibrated()) {
         /* Leave wspr_tx_en alone: the switch stays OFF, the button keeps
@@ -1393,10 +1503,10 @@ static void tx_toggle_cb(lv_event_t *e)
         return;
     }
     s_tx_wanted_uncal = false;
-    settings_set_wspr_tx_en(!st.wspr_tx_en);
+    settings_set_wspr_tx_en(!st->wspr_tx_en);
     /* Re-roll which cycle transmits next, so the countdown on this very button
      * is right the moment it is pressed rather than at the next boundary. */
-    wspr_rx_tx_schedule_reset(!turning_off, st.wspr_tx_cycles, st.wspr_rx_cycles);
+    wspr_rx_tx_schedule_reset(!turning_off, st->wspr_tx_cycles, st->wspr_rx_cycles);
 
     /* ⭐ SWITCHING OFF STOPS A BURST THAT IS ON THE AIR (Roy KI0ER, 2026-09-01:
      * "if that button is tapped while actively transmitting, nothing happens and
@@ -1642,7 +1752,7 @@ static void arm_dial_push(const char *why)
 /* Spelled out if it fits, else the DXCC alpha-3 - see country_field() below,
  * which is now the single implementation of that rule for every screen. The
  * full name comes from the callsign via
- * dxcc_lookup(), the same source the web panel uses, so the two screens
+ * country_display(), the same source the web panel uses, so the two screens
  * cannot disagree. */
 #define COUNTRY_W W_CTY   /* one number, see the widths above */
 /* ⛔ TRUNCATE THE NAME, do not fall back to the code (operator, 2026-09-01:
@@ -1870,6 +1980,7 @@ void wspr_screen_view_init(lv_obj_t *parent)
      * opposite of what was asked for. The overlap is ~24 px into the top-left
      * corner of the waterfall, which carries the low (1360 Hz) edge of the window. */
     lv_label_set_text(s_lbl_title, "MODE: WSPR");
+    ui_title_opens_picker(s_lbl_title);   /* tap the title = mode board */
     lv_obj_set_style_text_font(s_lbl_title, &lv_font_montserrat_48, 0);
     /* GREEN, not the gold every other page uses. WSPR got its own colour on
      * 2026-10-24 when the left drawer gave each mode a button: the drawer's
@@ -1998,6 +2109,7 @@ void wspr_screen_view_init(lv_obj_t *parent)
     lv_obj_set_size(s_btn_tx, EX_W_LOW - 24, 56);
     lv_obj_set_pos(s_btn_tx, 40, EX_TX_Y);
     lv_obj_set_style_radius(s_btn_tx, 8, 0);
+    lv_obj_set_style_pad_all(s_btn_tx, 0, 0);   /* the label needs the full width */
     lv_obj_add_event_cb(s_btn_tx, tx_toggle_cb, LV_EVENT_CLICKED, NULL);
     s_lbl_tx = lv_label_create(s_btn_tx);
     lv_label_set_text(s_lbl_tx, "TX  OFF");
@@ -2005,6 +2117,7 @@ void wspr_screen_view_init(lv_obj_t *parent)
      * middle of one looking like a caption. The panel is 372 px wide now, so
      * each half is ~166 px - "TX  OFF" at 28 pt is ~110 px and still fits. */
     lv_obj_set_style_text_font(s_lbl_tx, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_align(s_lbl_tx, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(s_lbl_tx);
 
     build_left_extras();
@@ -2161,6 +2274,9 @@ void wspr_screen_view_init(lv_obj_t *parent)
      * operator saw the "R" of WSPR disappear behind the waterfall. Raising it
      * once more, after the last sibling exists, is what actually puts it in
      * front. */
+    band_hop_btns_create(s_container, LIST_X + 8, MID_H - BAND_HOP_BTN_H - 2, &s_hop_btns,
+                         hop_hold_cb, hop_next_cb);
+
     lv_obj_move_foreground(s_lbl_title);
 }
 
@@ -2660,6 +2776,7 @@ void wspr_screen_view_tick(void)
     /* After the visibility guard: these read the spot store under its mutex and
      * walk a 256-entry ring, which is pure cost on a page nobody is looking at. */
     refresh_left_extras();
+    hop_btns_refresh();
 
     /* ---- re-arm triggers, then the pending push ---------------------- */
     {
@@ -2682,9 +2799,9 @@ void wspr_screen_view_tick(void)
                     ESP_LOGW(TAG, "dial: CAT never became ready - the radio keeps "
                                   "whatever frequency it is on");
             } else {
-                qmx_settings_t ds;
-                settings_load_all(&ds);
-                const uint32_t want = ds.wspr_dial_hz;
+                SETTINGS_ON_HEAP(ds);
+                settings_load_all(ds);
+                const uint32_t want = ds->wspr_dial_hz;
                 const uint32_t have = cat_get_frequency();
                 if (want && have != want) {
                     /* Forced: the ordinary setter shares a 200 ms rate limit
@@ -2701,7 +2818,7 @@ void wspr_screen_view_tick(void)
                      * uncalibrated, on the new one. Re-resolve now rather
                      * than leaving the radio at whatever the OLD band's
                      * voltage happened to be. */
-                    wspr_pa_apply_declared_dbm(ds.wspr_tx_dbm);
+                    wspr_pa_apply_declared_dbm(ds->wspr_tx_dbm);
                 } else if (want) {
                     ESP_LOGI(TAG, "dial: radio already on %lu Hz", (unsigned long)want);
                 }
@@ -2775,10 +2892,22 @@ void wspr_screen_view_tick(void)
          * start yanking the dial back from under them. */
         {
             static uint32_t s_last_mismatch = 0;
-            qmx_settings_t ms;
-            settings_load_all(&ms);
-            const uint32_t want = ms.wspr_dial_hz;
+            SETTINGS_ON_HEAP(ms);
+            settings_load_all(ms);
+            const uint32_t want = ms->wspr_dial_hz;
             const uint32_t have = cat_get_frequency();
+            /* ⚠ AND NOT RIGHT AFTER ANY RETUNE OF THE PAGE'S DIAL. Only the
+             * entry push armed the settle below, so every band hop (and the
+             * web's wspr_dial_hz) logged a false mismatch 5 ms after its own
+             * FA write: 708 of them in Mark N8MH's logs (2026-12-06), one
+             * per hop, every one "old band vs new band". Arm the settle when
+             * the page's dial CHANGES, whoever changed it. */
+            static uint32_t s_seen_want = 0;
+            if (want != s_seen_want) {
+                s_seen_want = want;
+                const int64_t until = esp_timer_get_time() + 3000000;
+                if (until > s_dial_settle_us) s_dial_settle_us = until;
+            }
             /* ⚠ NOT WHILE OUR OWN PUSH IS STILL IN FLIGHT. cat_get_frequency()
              * reports the last FA POLL, which lags a write by up to ~150 ms, so
              * without this the check fires on the push it was triggered by and
@@ -2836,8 +2965,8 @@ void wspr_screen_view_tick(void)
      * that the operator should never have to wonder whether it is
      * transmitting. 110 s is a long time to be unsure. */
     {
-        qmx_settings_t st;
-        settings_load_all(&st);
+        SETTINGS_ON_HEAP(st);
+        settings_load_all(st);
 
         char txt[48];
         int secs = 0;
@@ -2855,7 +2984,7 @@ void wspr_screen_view_tick(void)
          * Deliberately NOT a block. It is the operator's radio, and there are
          * legitimate reasons (a low supply, a dummy load, a QMX already turned
          * down). It just may not be silent. */
-        bool unprotected = st.wspr_tx_en && !st.wspr_pa_reduce;
+        bool unprotected = st->wspr_tx_en && !st->wspr_pa_reduce;
 
         /* ⛔ EVERY BRANCH BELOW MUST SET ITS OWN PLATE COLOUR, and one did not.
          * The "TX ON next m:ss" branch set no background at all, so the button
@@ -2864,14 +2993,27 @@ void wspr_screen_view_tick(void)
          * a screenshot of exactly that: an orange plate while the radio was
          * merely counting down. */
         uint32_t plate;
-        if (tst == WSPR_TX_ACTIVE) {
-            snprintf(txt, sizeof(txt), unprotected ? "TX  ON AIR  FULL PWR" : "TX  ON AIR");
+        const bool swr_latched = ft8_tx_swr_tripped(NULL);
+        if (swr_latched) {
+            /* Mark N8MH, 2026-12-12: a 6 m trip stopped WSPR on every band
+             * while this button went on counting down to the next burst. */
+            snprintf(txt, sizeof(txt), "SWR TRIP\ntap to clear");
+            plate = UI_COLOR_SURFACE_RAISED;
+        } else if (tst == WSPR_TX_ACTIVE) {
+            snprintf(txt, sizeof(txt), unprotected ? "TX  ON AIR\nFULL PWR" : "TX  ON AIR");
             plate = UI_COLOR_TX_ACTIVE;
         } else if (tst == WSPR_TX_ARMED) {
             snprintf(txt, sizeof(txt), "TX  in %d:%02d%s", secs / 60, secs % 60,
-                     unprotected ? "  FULL PWR" : "");
+                     unprotected ? "\nFULL PWR" : "");
             plate = UI_COLOR_PRIMARY;
-        } else if (st.wspr_tx_en) {
+        } else if (st->wspr_tx_en && !cat_is_ready() && !settings_get_sim_mode_en()) {
+            /* ⛔ No radio, no countdown (Mark N8MH, 2026-12-05): with the radio
+             * gone the button still read "TX ON next 3:xx" for 23 minutes
+             * while every arm was refused. Transmit stays ON as a setting;
+             * the button says why nothing will go out. */
+            snprintf(txt, sizeof(txt), "TX  ON  no radio");
+            plate = UI_COLOR_SURFACE_RAISED;
+        } else if (st->wspr_tx_en) {
             /* ⭐ COUNT DOWN WHENEVER TRANSMIT IS ON, not only while ARMED
              * (operator, 2026-09-02: "TX ON button never count down any more?
              * This was an important info").
@@ -2909,14 +3051,14 @@ void wspr_screen_view_tick(void)
             int nxt = wspr_rx_seconds_to_next_tx();
             if (nxt >= 0)
                 snprintf(txt, sizeof(txt), "TX  ON  next %d:%02d%s",
-                         nxt / 60, nxt % 60, unprotected ? "  FULL PWR" : "");
+                         nxt / 60, nxt % 60, unprotected ? "\nFULL PWR" : "");
             else
                 snprintf(txt, sizeof(txt), "TX  ON%s",
-                         unprotected ? "  FULL PWR" : "");
+                         unprotected ? "\nFULL PWR" : "");
             plate = UI_COLOR_PRIMARY;     /* transmit is on and waiting - same as ARMED */
         } else {
             snprintf(txt, sizeof(txt), "TX  OFF%s",
-                     unprotected ? "  FULL PWR" : "");
+                     unprotected ? "\nFULL PWR" : "");
             plate = UI_COLOR_SURFACE_RAISED;
         }
         lv_obj_set_style_bg_color(s_btn_tx, lv_color_hex(plate), 0);
@@ -2946,7 +3088,7 @@ void wspr_screen_view_tick(void)
          */
         uint32_t ink;
         if      (plate == UI_COLOR_TX_ACTIVE)     ink = 0x000000;   /* his own suggestion, and the right one */
-        else if (plate == UI_COLOR_SURFACE_RAISED) ink = unprotected ? 0xFF4010 : 0xFFFFFF;
+        else if (plate == UI_COLOR_SURFACE_RAISED) ink = (unprotected || swr_latched) ? 0xFF4010 : 0xFFFFFF;
         else                                       ink = 0xFFFFFF;
         lv_obj_set_style_text_color(s_lbl_tx, lv_color_hex(ink), 0);
         if (strcmp(lv_label_get_text(s_lbl_tx), txt) != 0) {
@@ -3181,8 +3323,8 @@ void wspr_screen_view_tick(void)
      * with band hopping on the answer CHANGES - a band printed once when the
      * page was built would be wrong for most of the session, which is worse
      * than absent. Blank if the dial matches no WSPR band. */
-    qmx_settings_t bs; settings_load_all(&bs);
-    const char *bn = wspr_band_name_for_dial(bs.wspr_dial_hz);
+    SETTINGS_ON_HEAP(bs); settings_load_all(bs);
+    const char *bn = wspr_band_name_for_dial(bs->wspr_dial_hz);
     if (bn) snprintf(c, sizeof(c), "%sm   cycle  %d:%02d / 2:00", bn, into / 60, into % 60);
     else    snprintf(c, sizeof(c), "cycle  %d:%02d / 2:00", into / 60, into % 60);
     lv_label_set_text(s_lbl_cycle, c);
@@ -3307,10 +3449,19 @@ void wspr_screen_view_tick(void)
      * carpet above showed A and B perfectly. Caught on the bench 2026-09-08 in
      * the first cycle that decoded anything. */
     const uint32_t mk_now = wspr_rx_marks_seq();
-    if (n == s_last_spot_count && mi_now == s_rows_miles && mk_now == s_rows_marks_seq)
+    /* ⛔ AND THE TX STATE IS A FOURTH (Mark N8MH, 2026-12-06, photo): the empty
+     * list below reads it to choose "Transmitting - not receiving this cycle",
+     * but the guard did not key on it. When a burst ended with no new spot, the
+     * text stayed for a whole receive cycle, until the next decode moved the
+     * marks sequence - "it cleared next round". */
+    char tjs[48];
+    const bool tx_now = wspr_tx_get_status(tjs, sizeof(tjs), NULL) == WSPR_TX_ACTIVE;
+    if (n == s_last_spot_count && mi_now == s_rows_miles && mk_now == s_rows_marks_seq &&
+        tx_now == s_rows_tx)
         return;
     s_rows_miles = mi_now;
     s_rows_marks_seq = mk_now;
+    s_rows_tx = tx_now;
     s_last_spot_count = n;
 
     /* BOTH numbers, because one of them alone is misread. "Heard 12 stations"
@@ -3353,11 +3504,8 @@ void wspr_screen_view_tick(void)
          * and the status line says "transmitting" - so "Listening" was the one
          * part of the screen making a false statement, and it was doing it next
          * to a button reading TX ON AIR. Say what the radio is actually doing. */
-        char txt[64];
-        wspr_tx_state_t tst = wspr_tx_get_status(txt, sizeof(txt), NULL);
         lv_label_set_text(s_lbl_rows,
-            tst == WSPR_TX_ACTIVE ? "Transmitting - not receiving this cycle"
-                                  : "Listening...");
+            tx_now ? "Transmitting - not receiving this cycle" : "Listening...");
         return;
     }
 

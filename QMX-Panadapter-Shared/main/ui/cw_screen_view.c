@@ -37,7 +37,7 @@
 #include "cat.h"
 #include "cw_qso.h"
 #include "cw_decode.h"   // cw_squelch_push() - the SHARED noise filter
-#include "util/dxcc.h"
+#include "util/country.h"
 #include "adif/adif_log.h"
 #include "manual_log_modal.h"
 
@@ -338,12 +338,12 @@ static void refresh_mem_labels(void);    // fwd - defined right below, but set_t
 static void refresh_set_toggle(void)
 {
     if (!s_btn_set_a || !s_btn_set_b) return;
-    qmx_settings_t s;
-    settings_load_all(&s);
-    lv_obj_t *on  = s.cw_msg_set ? s_btn_set_b : s_btn_set_a;
-    lv_obj_t *off = s.cw_msg_set ? s_btn_set_a : s_btn_set_b;
-    lv_obj_t *lbl_on  = s.cw_msg_set ? s_lbl_set_b : s_lbl_set_a;
-    lv_obj_t *lbl_off = s.cw_msg_set ? s_lbl_set_a : s_lbl_set_b;
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
+    lv_obj_t *on  = s->cw_msg_set ? s_btn_set_b : s_btn_set_a;
+    lv_obj_t *off = s->cw_msg_set ? s_btn_set_a : s_btn_set_b;
+    lv_obj_t *lbl_on  = s->cw_msg_set ? s_lbl_set_b : s_lbl_set_a;
+    lv_obj_t *lbl_off = s->cw_msg_set ? s_lbl_set_a : s_lbl_set_b;
     lv_obj_set_style_bg_color(on,  lv_color_hex(UI_COLOR_MODE_CW_TEXT), 0);
     lv_obj_set_style_bg_opa(on, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(off, lv_color_hex(0x2a2f37), 0);
@@ -367,13 +367,13 @@ static void set_toggle_cb(lv_event_t *e)
 // otherwise — either way the operator sees what a tap will actually send.
 static void refresh_mem_labels(void)
 {
-    qmx_settings_t s;
-    settings_load_all(&s);
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
     for (int i = 0; i < N_CW_MEM; i++) {
         if (!s_lbl_mem[i]) continue;
         char exp[CW_SEND_MAX + 1];
         const char *missing = NULL;
-        const char *m = active_cw_msg(&s, i);
+        const char *m = active_cw_msg(s, i);
         const char *txt = m[0] ? m : "(empty)";
         if (m[0] && expand_macros(m, exp, sizeof(exp), &missing))
             txt = exp;
@@ -382,7 +382,7 @@ static void refresh_mem_labels(void)
     /* ASCII fallback only - an em-dash is outside the compiled montserrat
      * glyph range and renders as a tofu box (hardware-observed 2026-08-01).
      *
-     * ⛔ NO "Park: " PREFIX ON THE INHERITED FORM, and the reason is pixels,
+     * ⛔ NO "Ref: " PREFIX ON THE INHERITED FORM (it said "Park: " until 2026-12-18; it is not only parks), and the reason is pixels,
      * not taste. The button is PANE_W-20 = 300 px and the label is
      * montserrat_22; act_ref holds up to 15 characters and the longest
      * programme word is WWBOTA, so "Park: DL/BE-001 (WWBOTA)" is about 30
@@ -392,9 +392,9 @@ static void refresh_mem_labels(void)
     if (s_lbl_park) {
         char ref[16];
         const char *prog = NULL;
-        if (!park_resolve(ref, sizeof(ref), &prog)) lv_label_set_text(s_lbl_park, "Park: --");
+        if (!park_resolve(ref, sizeof(ref), &prog)) lv_label_set_text(s_lbl_park, "Ref: --");
         else if (prog)  lv_label_set_text_fmt(s_lbl_park, "%s %s", prog, ref);
-        else            lv_label_set_text_fmt(s_lbl_park, "Park: %s", ref);
+        else            lv_label_set_text_fmt(s_lbl_park, "Ref: %s", ref);
     }
 }
 
@@ -858,14 +858,14 @@ static void edit_open(int slot)
 {
     (void)slot;
     edit_build();
-    qmx_settings_t s;
-    settings_load_all(&s);
-    s_edit_set = s.cw_msg_set;
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
+    s_edit_set = s->cw_msg_set;
     if (s_edit_title)
         lv_label_set_text_fmt(s_edit_title, "CW macros - %s",
                                s_edit_set ? "Contest" : "General");
     for (int i = 0; i < N_CW_MEM; i++) {
-        lv_textarea_set_text(s_edit_ta6[i], active_cw_msg(&s, i));
+        lv_textarea_set_text(s_edit_ta6[i], active_cw_msg(s, i));
         lv_obj_remove_state(s_edit_ta6[i], LV_STATE_FOCUSED);
     }
     /* No field is focused on open, so nothing is a paste target yet - a
@@ -952,7 +952,7 @@ static void park_build(void)
     lv_obj_clear_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *title = lv_label_create(panel);
-    lv_label_set_text(title, "POTA park reference");
+    lv_label_set_text(title, "Reference for {PARK}");
     lv_obj_set_style_text_color(title, lv_color_hex(0xffffff), 0);
     lv_obj_set_style_text_font(title, &lv_font_montserrat_28, 0);
     lv_obj_align(title, LV_ALIGN_TOP_LEFT, 0, 0);
@@ -1326,9 +1326,9 @@ static void mem_released_cb(lv_event_t *e)
     if (fired) return;                  // the hold opened the editor, or a slide abandoned it
     if (idx < 0 || idx >= N_CW_MEM) return;
 
-    qmx_settings_t s;
-    settings_load_all(&s);
-    const char *m = active_cw_msg(&s, idx);
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
+    const char *m = active_cw_msg(s, idx);
     if (!m[0]) { edit_open(idx); return; }   // empty slot: edit it
     send_cw_text(m);
 }
@@ -1552,6 +1552,16 @@ static void log_btn_clicked_cb(lv_event_t *e)
     manual_log_modal_show_for(tgt);
 }
 
+/* The CW page's Clear button - the same wipe as the drawer's "Clear window"
+ * (ui.c drawer_cw_clear_cb): the decoder's line model, so every surface that
+ * draws it clears together. The microSD transcript keeps everything. */
+static void clear_btn_clicked_cb(lv_event_t *e)
+{
+    (void)e;
+    cw_decode_clear();
+    ui_toast("Decoded CW cleared");
+}
+
 static void card_clicked_cb(lv_event_t *e)
 {
     (void)e;
@@ -1598,7 +1608,7 @@ static void refresh_card(void)
         return;
     }
     lv_label_set_text(s_card_call, call);
-    const char *country = dxcc_lookup(call);
+    const char *country = country_full_name(call);   // not dxcc_lookup(): #36
     char worked[48];
     uint32_t f = cat_get_frequency();
     if (adif_log_contains_call_on_band(call, f))
@@ -1669,6 +1679,7 @@ static void refresh_hint(void)
 }
 
 // ---- WPM stepper -------------------------------------------------------------
+static void wpm_label_refresh(int key);
 static void wpm_step(int delta)
 {
     int cur = cat_get_keyer_wpm();
@@ -1677,7 +1688,7 @@ static void wpm_step(int delta)
     if (cur < CW_WPM_MIN) cur = CW_WPM_MIN;
     if (cur > CW_WPM_MAX) cur = CW_WPM_MAX;
     cat_request_keyer_wpm((uint8_t)cur);
-    if (s_lbl_wpm) lv_label_set_text_fmt(s_lbl_wpm, "%d WPM", cur);
+    wpm_label_refresh(cur);
 }
 
 static void wpm_minus_cb(lv_event_t *e) { (void)e; wpm_step(-1); }
@@ -1702,12 +1713,39 @@ static void wpm_plus_cb(lv_event_t *e)  { (void)e; wpm_step(+1); }
  * mismatch possible. A plain char buffer backs the display instead of a
  * textarea, since nothing here needs text-input focus/cursor machinery for
  * two digits. */
-static char s_wpm_buf[3] = {0};   /* up to 2 digits + NUL */
+/* F36 (Michael KZ4LY): two speeds in one window. Index 0 = key (paddle),
+ * the radio's own KS; index 1 = keyboard send, a Tab5 setting where an empty
+ * buffer means "same as key". */
+static char s_wpm_buf[2][3];      /* up to 2 digits + NUL */
+static char s_wpm_key_was[3];     /* to leave the radio alone if unchanged */
+static int  s_wpm_tab = 0;
 static lv_obj_t *s_wpm_disp = NULL;
+static lv_obj_t *s_wpm_tab_btn[2], *s_wpm_tab_lbl[2];
 
 static void wpm_disp_refresh(void)
 {
-    if (s_wpm_disp) lv_label_set_text(s_wpm_disp, s_wpm_buf[0] ? s_wpm_buf : "--");
+    const char *v = s_wpm_buf[s_wpm_tab];
+    if (s_wpm_disp)
+        lv_label_set_text(s_wpm_disp, v[0] ? v : s_wpm_tab ? "same as key" : "--");
+    for (int i = 0; i < 2; i++) {
+        const char *t = s_wpm_buf[i][0] ? s_wpm_buf[i] : i ? "= key" : "--";
+        lv_label_set_text_fmt(s_wpm_tab_lbl[i], "%s  %s",
+                              i ? "Keyboard send" : "Key (paddle)", t);
+        lv_obj_set_style_bg_color(s_wpm_tab_btn[i],
+                                  lv_color_hex(i == s_wpm_tab ? 0x1565c0 : 0x2a2f37), 0);
+    }
+}
+
+/* The CW page's speed text: one line when both speeds are equal. */
+static void wpm_label_refresh(int key)
+{
+    if (!s_lbl_wpm || key <= 0) return;
+    int send = settings_get_cw_send_wpm();
+    bool two = send && send != key;
+    lv_obj_set_style_text_font(s_lbl_wpm, two ? &lv_font_montserrat_20 : &lv_font_montserrat_24, 0);
+    lv_obj_set_y(s_lbl_wpm, two ? 60 : 67);
+    if (two) lv_label_set_text_fmt(s_lbl_wpm, "Key %d\nSend %d", key, send);
+    else     lv_label_set_text_fmt(s_lbl_wpm, "%d WPM", key);
 }
 
 static void wpm_popup_close(void)
@@ -1715,35 +1753,60 @@ static void wpm_popup_close(void)
     if (s_wpm_panel) lv_obj_add_flag(s_wpm_panel, LV_OBJ_FLAG_HIDDEN);
 }
 
-static void wpm_popup_apply(void)
+static int wpm_clamped(const char *buf)
 {
-    int v = s_wpm_buf[0] ? atoi(s_wpm_buf) : 0;
+    int v = atoi(buf);
     if (v < CW_WPM_MIN) v = CW_WPM_MIN;
     if (v > CW_WPM_MAX) v = CW_WPM_MAX;
-    cat_request_keyer_wpm((uint8_t)v);
-    if (s_lbl_wpm) lv_label_set_text_fmt(s_lbl_wpm, "%d WPM", v);
+    return v;
+}
+
+static void wpm_popup_apply(void)
+{
+    int send = s_wpm_buf[1][0] ? wpm_clamped(s_wpm_buf[1]) : 0;
+    settings_set_cw_send_wpm((uint8_t)send);
+    int key = cat_get_keyer_wpm();
+    if (s_wpm_buf[0][0] && strcmp(s_wpm_buf[0], s_wpm_key_was) != 0) {
+        key = wpm_clamped(s_wpm_buf[0]);
+        cat_request_keyer_wpm((uint16_t)key);
+    }
+    wpm_label_refresh(key);
     wpm_popup_close();
 }
 
 static void wpm_digit_cb(lv_event_t *e)
 {
-    size_t len = strlen(s_wpm_buf);
+    char *buf = s_wpm_buf[s_wpm_tab];
+    size_t len = strlen(buf);
     if (len >= 2) return;   // CW_WPM_MAX is two digits - a third can never be valid
-    char d = (char)(intptr_t)lv_event_get_user_data(e);
-    s_wpm_buf[len] = d;
-    s_wpm_buf[len + 1] = '\0';
+    buf[len] = (char)(intptr_t)lv_event_get_user_data(e);
+    buf[len + 1] = '\0';
     wpm_disp_refresh();
 }
 
 static void wpm_backspace_cb(lv_event_t *e)
 {
     (void)e;
-    size_t len = strlen(s_wpm_buf);
-    if (len > 0) s_wpm_buf[len - 1] = '\0';
+    char *buf = s_wpm_buf[s_wpm_tab];
+    size_t len = strlen(buf);
+    if (len > 0) buf[len - 1] = '\0';
     wpm_disp_refresh();
 }
 
 static void wpm_tick_cb(lv_event_t *e) { (void)e; wpm_popup_apply(); }
+static void wpm_cancel_cb(lv_event_t *e) { (void)e; wpm_popup_close(); }
+static void wpm_same_cb(lv_event_t *e)
+{
+    (void)e;
+    s_wpm_tab = 1;
+    s_wpm_buf[1][0] = '\0';
+    wpm_disp_refresh();
+}
+static void wpm_tab_cb(lv_event_t *e)
+{
+    s_wpm_tab = (int)(intptr_t)lv_event_get_user_data(e);
+    wpm_disp_refresh();
+}
 
 static void wpm_popup_backdrop_cb(lv_event_t *e)
 {
@@ -1787,7 +1850,8 @@ static void wpm_popup_open(void)
         // Box, digit grid and Cancel/OK sized from the same numbers the
         // macro editor already uses (56 px key height, 8 px gap) - a 3-wide
         // keypad plus a bottom row, not a copy of that window's own layout.
-        int box_w = 266, box_h = 412;
+        int box_w = 460, box_h = 594;
+        const int inner = 436, half = (436 - 10) / 2;
         lv_obj_t *box = lv_obj_create(s_wpm_panel);
         lv_obj_set_size(box, box_w, box_h);
         lv_obj_align(box, LV_ALIGN_CENTER, 0, 0);
@@ -1798,46 +1862,61 @@ static void wpm_popup_open(void)
         lv_obj_set_style_pad_all(box, 12, 0);
         lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
 
+        for (int i = 0; i < 2; i++) {
+            s_wpm_tab_btn[i] = wpm_key_make(box, i * (half + 10), 0, half, 56, "",
+                                            0x2a2f37, 0xffffff);
+            s_wpm_tab_lbl[i] = lv_obj_get_child(s_wpm_tab_btn[i], 0);
+            lv_obj_set_style_text_font(s_wpm_tab_lbl[i], &lv_font_montserrat_20, 0);
+            lv_obj_add_event_cb(s_wpm_tab_btn[i], wpm_tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        }
+
         s_wpm_disp = lv_label_create(box);
-        lv_obj_set_size(s_wpm_disp, box_w - 24, 50);
-        lv_obj_set_pos(s_wpm_disp, 0, 0);
+        lv_obj_set_size(s_wpm_disp, inner, 40);
+        lv_obj_set_pos(s_wpm_disp, 0, 64);
         lv_obj_set_style_text_color(s_wpm_disp, lv_color_hex(0xFFA040), 0);  // the page's own WPM-label colour
         lv_obj_set_style_text_font(s_wpm_disp, &lv_font_montserrat_32, 0);
         lv_obj_set_style_text_align(s_wpm_disp, LV_TEXT_ALIGN_CENTER, 0);
 
-        // Row 4 is tick / 0 / backspace - no separate Cancel/OK row. A tap
-        // outside the pad (the backdrop) applies the entered value too, so
-        // the tick is a shortcut for that, not the only way to confirm.
+        // A tap outside the box applies, as it did before there was a
+        // Cancel button.
         static const char *const DIGIT_ROWS[3][3] = {
             { "1", "2", "3" }, { "4", "5", "6" }, { "7", "8", "9" }
         };
-        int cell = 74, gap = 10, grid_top = 62;
+        int cell = 74, gap = 10, grid_top = 114;
+        const int pad_x = (inner - (3 * cell + 2 * gap)) / 2;
         for (int r = 0; r < 3; r++) {
             for (int c = 0; c < 3; c++) {
                 const char *t = DIGIT_ROWS[r][c];
-                lv_obj_t *k = wpm_key_make(box, c * (cell + gap), grid_top + r * (cell + gap),
+                lv_obj_t *k = wpm_key_make(box, pad_x + c * (cell + gap), grid_top + r * (cell + gap),
                                            cell, cell, t, 0x2a2f37, UI_COLOR_MODE_CW_TEXT);
                 lv_obj_add_event_cb(k, wpm_digit_cb, LV_EVENT_CLICKED, (void *)(intptr_t)t[0]);
             }
         }
         int row4_y = grid_top + 3 * (cell + gap);
-        lv_obj_t *tick = wpm_key_make(box, 0, row4_y, cell, cell, LV_SYMBOL_OK,
-                                      0x2e8b3a, 0xffffff);
-        lv_obj_add_event_cb(tick, wpm_tick_cb, LV_EVENT_CLICKED, NULL);
-        lv_obj_t *zero = wpm_key_make(box, cell + gap, row4_y, cell, cell, "0",
+        lv_obj_t *zero = wpm_key_make(box, pad_x + cell + gap, row4_y, cell, cell, "0",
                                       0x2a2f37, UI_COLOR_MODE_CW_TEXT);
         lv_obj_add_event_cb(zero, wpm_digit_cb, LV_EVENT_CLICKED, (void *)(intptr_t)'0');
-        lv_obj_t *bksp = wpm_key_make(box, (cell + gap) * 2, row4_y, cell, cell, LV_SYMBOL_BACKSPACE,
+        lv_obj_t *bksp = wpm_key_make(box, pad_x + (cell + gap) * 2, row4_y, cell, cell, LV_SYMBOL_BACKSPACE,
                                       0x2a2f37, 0xffffff);
         lv_obj_add_event_cb(bksp, wpm_backspace_cb, LV_EVENT_CLICKED, NULL);
+
+        lv_obj_t *same = wpm_key_make(box, 0, 450, inner, 56, "Send same as key",
+                                      0x2a2f37, 0xffffff);
+        lv_obj_add_event_cb(same, wpm_same_cb, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *cancel = wpm_key_make(box, 0, 514, half, 56, "Cancel", 0x2a2f37, 0xffffff);
+        lv_obj_add_event_cb(cancel, wpm_cancel_cb, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *ok = wpm_key_make(box, half + 10, 514, half, 56, "OK", 0x2e8b3a, 0xffffff);
+        lv_obj_add_event_cb(ok, wpm_tick_cb, LV_EVENT_CLICKED, NULL);
     }
 
     int cur = cat_get_keyer_wpm();
     if (cur <= 0) cur = CW_WPM_FALLBACK;
-    char curbuf[12];
-    snprintf(curbuf, sizeof(curbuf), "%d", cur);
-    strncpy(s_wpm_buf, curbuf, sizeof(s_wpm_buf) - 1);   // CW_WPM_MAX is two digits; a wider readback just truncates display, never crashes
-    s_wpm_buf[sizeof(s_wpm_buf) - 1] = '\0';
+    int send = settings_get_cw_send_wpm();
+    snprintf(s_wpm_buf[0], sizeof s_wpm_buf[0], "%d", cur > 99 ? 99 : cur);
+    memcpy(s_wpm_key_was, s_wpm_buf[0], sizeof s_wpm_key_was);
+    if (send) snprintf(s_wpm_buf[1], sizeof s_wpm_buf[1], "%d", send > 99 ? 99 : send);
+    else      s_wpm_buf[1][0] = '\0';
+    s_wpm_tab = 0;
     wpm_disp_refresh();
 
     lv_obj_clear_flag(s_wpm_panel, LV_OBJ_FLAG_HIDDEN);
@@ -2074,7 +2153,7 @@ static void tick_cb(lv_timer_t *t)
     }
 
     int wpm = cat_get_keyer_wpm();
-    if (wpm > 0 && s_lbl_wpm) lv_label_set_text_fmt(s_lbl_wpm, "%d WPM", wpm);
+    wpm_label_refresh(wpm);
 
     /* ⛔ THE ACTIVATION CAN CHANGE WHILE THIS PAGE IS UP. It is started and
      * stopped from the Activation window and over /api/cmd, neither of which
@@ -2103,9 +2182,9 @@ static void tick_cb(lv_timer_t *t)
 
     // ESM/card refresh + the phantom practice pump (CW sim only).
     {
-        qmx_settings_t qs;
-        settings_load_all(&qs);
-        if (qs.cw_sim_en) cw_qso_sim_tick();
+        SETTINGS_ON_HEAP(qs);
+        settings_load_all(qs);
+        if (qs->cw_sim_en) cw_qso_sim_tick();
 
         /* ⛔ cw_msg_set CAN ALSO CHANGE WHILE THIS PAGE IS UP, same class of
          * gap as the activation check above. The web's General/Contest
@@ -2117,8 +2196,8 @@ static void tick_cb(lv_timer_t *t)
          * Operator, 2026-11-09: "toggling General/Contest set does not
          * change the Tab5 setting" - it had, just not the display. */
         static int s_msg_set_seen = -1;
-        if ((int)qs.cw_msg_set != s_msg_set_seen) {
-            s_msg_set_seen = qs.cw_msg_set;
+        if ((int)qs->cw_msg_set != s_msg_set_seen) {
+            s_msg_set_seen = qs->cw_msg_set;
             refresh_set_toggle();
             refresh_mem_labels();
         }
@@ -2248,6 +2327,7 @@ void cw_screen_view_init(lv_obj_t *parent)
     lv_obj_set_style_text_color(hdr, lv_color_hex(UI_COLOR_MODE_CW_TEXT), 0);
     lv_obj_set_style_text_font(hdr, &lv_font_montserrat_48, 0);
     lv_obj_set_pos(hdr, 14, 6);
+    ui_title_opens_picker(hdr);   /* tap the title = mode board */
 
     // Pane order (operator, 2026-08-02): header, then the SETTINGS (WPM,
     // park), then the ACTIONS (NEXT, memories), status, then the macro set
@@ -2313,7 +2393,7 @@ void cw_screen_view_init(lv_obj_t *parent)
     lv_obj_t *bpark = make_pane_btn(s_pane, 10, 110, 150, 44, 0x1c2128, 0x7a4a10);
     lv_obj_add_event_cb(bpark, park_clicked_cb, LV_EVENT_CLICKED, NULL);
     s_lbl_park = lv_label_create(bpark);
-    lv_label_set_text(s_lbl_park, "Park: --");
+    lv_label_set_text(s_lbl_park, "Ref: --");
     lv_obj_set_style_text_color(s_lbl_park, lv_color_hex(0xFFA040), 0);
     lv_obj_set_style_text_font(s_lbl_park, &lv_font_montserrat_22, 0);
     lv_obj_center(s_lbl_park);
@@ -2591,6 +2671,29 @@ void cw_screen_view_init(lv_obj_t *parent)
     lv_obj_set_style_text_font(llog, &lv_font_montserrat_22, 0);
     lv_obj_center(llog);
 
+    /* Clear (Mark Hammond N8MH, b3862dac): wipe the decoded text from the CW
+     * page itself - it was only in the drawer ("Clear window") and the
+     * browser. Same call as the drawer's, so the Tab5 and the browser clear
+     * together; the microSD transcript is not touched. Mark put it under his
+     * Log button; here the row under Log is the card, so it sits LEFT of Log
+     * on the same row, same size, 10 px apart. */
+    lv_obj_t *bclr = lv_obj_create(s_container);
+    lv_obj_set_size(bclr, 120, 44);
+    lv_obj_set_pos(bclr, MID_W - 370 + 330 - 120 - 10 - 120,
+                   MID_H - TICKER_H - BANDPLAN_H - 132 - 50);
+    lv_obj_set_style_bg_color(bclr, lv_color_hex(0x1c2128), 0);
+    lv_obj_set_style_bg_opa(bclr, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(bclr, lv_color_hex(0x555555), 0);
+    lv_obj_set_style_border_width(bclr, 2, 0);
+    lv_obj_set_style_radius(bclr, 8, 0);
+    lv_obj_clear_flag(bclr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(bclr, clear_btn_clicked_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lclr = lv_label_create(bclr);
+    lv_label_set_text(lclr, "Clear");
+    lv_obj_set_style_text_color(lclr, lv_color_hex(0xffffff), 0);
+    lv_obj_set_style_text_font(lclr, &lv_font_montserrat_22, 0);
+    lv_obj_center(lclr);
+
     ESP_LOGI(TAG, "CW screen built");
 }
 
@@ -2600,9 +2703,9 @@ void cw_screen_view_show(void)
 {
     if (!s_container) return;
     {
-        qmx_settings_t s;
-        settings_load_all(&s);
-        cw_qso_set_my_call(s.my_callsign);   // capture heuristics need it
+        SETTINGS_ON_HEAP(s);
+        settings_load_all(s);
+        cw_qso_set_my_call(s->my_callsign);   // capture heuristics need it
     }
     refresh_set_toggle();
     refresh_mem_labels();

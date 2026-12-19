@@ -19,9 +19,9 @@ static const char *TAG = "wspr_sim";
 
 bool wspr_sim_enabled(void)
 {
-    qmx_settings_t s;
-    settings_load_all(&s);
-    return s.sim_mode_en;
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
+    return s->sim_mode_en;
 }
 
 /* FLOAT throughout, not double: the P4's FPU is single-precision only, so a
@@ -124,6 +124,13 @@ static const struct {
     { "ZS6SIM", "KG44", 30, 1590.0, 0.016f, 4 },  /* South Africa, marginal */
 };
 #define N_PHANTOMS (int)(sizeof(s_phantoms) / sizeof(s_phantoms[0]))
+
+bool wspr_sim_is_phantom(const char *call)
+{
+    for (int i = 0; i < N_PHANTOMS; i++)
+        if (strcmp(call, s_phantoms[i].call) == 0) return true;
+    return false;
+}
 
 void wspr_sim_build_window(int16_t *pcm, long n, int64_t cycle_utc)
 {

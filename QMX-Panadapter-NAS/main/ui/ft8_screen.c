@@ -1,4 +1,6 @@
+#include "util/country.h"
 #include "ft8_screen.h"
+#include "feat/spot_alert.h"
 
 #include <string.h>
 #include <strings.h>  // strcasecmp - ft8_screen_find_call
@@ -13,10 +15,12 @@
 
 #include "ft8_tx.h"    // ft8_tx_get_parity_lock() - pause aging on our TX parity
 #include "ft8_test.h"  // ft8_op_mode_slot_ms() - protocol slot grid for row parity
+#include "wsjtx_udp.h"
 #include "storage/settings.h"  // ft8_filters_t.max_age_sec - operator-tunable row aging
 #include "ft8_hop.h"     // ft8_slot_dial() - the band a decode was heard on
 #include "cat/cat.h"     // cat_get_frequency() - the current band
 #include "adif/adif_log.h" // adif_log_band_for_freq()
+#include "ft8_dxped.h"     // Fox/Hound "c1 RR73; c2 <c3> rpt" - issue #31
 
 static const char *TAG = "ft8_screen";
 
@@ -44,9 +48,9 @@ static const char *TAG = "ft8_screen";
 // read (no flash I/O), so this is safe to call every tick.
 static int row_stale_sec(void)
 {
-    qmx_settings_t qs;
-    settings_load_all(&qs);
-    return qs.ft8_filters.max_age_sec ? (int)qs.ft8_filters.max_age_sec : FT8_ROW_STALE_SEC;
+    SETTINGS_ON_HEAP(qs);
+    settings_load_all(qs);
+    return qs->ft8_filters.max_age_sec ? (int)qs->ft8_filters.max_age_sec : FT8_ROW_STALE_SEC;
 }
 
 // Hard ceiling on the parity-aware aging PAUSE above. The pause itself is right
@@ -90,6 +94,13 @@ static int row_stale_sec(void)
  * breaks TLS, USB endpoint allocation and the SD card. */
 static EXT_RAM_BSS_ATTR ft8_call_t s_table[FT8_CALL_TABLE_SIZE];
 static SemaphoreHandle_t s_mutex = NULL;
+/* The table as the last reader that got s_mutex saw it. A reader that cannot
+ * get s_mutex in time filters THIS instead of returning nothing - see
+ * get_rows(). Own lock, only ever held for a memcpy, and always taken AFTER
+ * s_mutex (never the other way round), so the two cannot deadlock. */
+static EXT_RAM_BSS_ATTR ft8_call_t s_last_good[FT8_CALL_TABLE_SIZE];
+static bool s_last_good_valid = false;
+static SemaphoreHandle_t s_last_good_mutex = NULL;
 
 // Extract the transmitter callsign from an FT8 message.
 //
@@ -116,6 +127,22 @@ static bool token_has_digit(const char *t, size_t len)
 
 bool ft8_screen_extract_call(const char *msg, char *out_call, size_t cap)
 {
+    // Fox/Hound compound "c1 RR73; c2 <c3> rpt": the sender is c3, the fourth
+    // token. Taking the second made a station called "RR73;" (issue #31).
+    // An unresolved "<...>" becomes "...", the same as in an ordinary message.
+    {
+        char c3[FT8_CALL_MAX_LEN + 2];
+        if (ft8_dxped_split(msg, NULL, 0, NULL, 0, c3, sizeof c3, NULL, 0)) {
+            size_t l = strlen(c3);
+            if (l >= 2 && c3[0] == '<' && c3[l - 1] == '>') {
+                memmove(c3, c3 + 1, l - 2);
+                c3[l - 2] = '\0';
+            }
+            if (!c3[0]) return false;
+            snprintf(out_call, cap, "%s", c3);
+            return true;
+        }
+    }
     // Locate token starts/lengths for up to 3 tokens.
     const char *t[3] = {NULL, NULL, NULL};
     size_t      len[3] = {0, 0, 0};
@@ -203,6 +230,10 @@ void ft8_screen_init(void)
     if (!s_mutex) {
         s_mutex = xSemaphoreCreateMutex();
     }
+    if (!s_last_good_mutex) {
+        s_last_good_mutex = xSemaphoreCreateMutex();
+    }
+    s_last_good_valid = false;
     ESP_LOGI(TAG, "FT8 screen data layer ready (%d slots, ~%u B, mutex=%p)",
              FT8_CALL_TABLE_SIZE, (unsigned)sizeof(s_table), s_mutex);
 }
@@ -268,11 +299,31 @@ void ft8_screen_record_decode(const char *text,
         ESP_LOGI(TAG, "late decode from before the band/mode change dropped: '%s'", text);
         return;
     }
+    wsjtx_udp_decode(text, snr_db, freq_off, utc_sec, dt_ms);   /* F01: as heard */
+    /* Fox/Hound compound "c1 RR73; c2 <c3> rpt" (issue #31): store it as the
+     * ONE ordinary message that matters to us, so every reader of last_text
+     * (the QSO scan, the fox detector, the "calling me" flag, the web list)
+     * sees "<to> <de> <rest>" from the Fox. The half addressed to us wins;
+     * otherwise the report half. The raw text is in the log line below. */
+    char norm[FT8_TEXT_MAX_LEN];
+    bool fox_form = false;
+    if (strstr(text, "RR73; ")) {
+        char me[16];
+        settings_get_my_callsign(me, sizeof me);
+        for (char *q = me; *q; q++) if (*q >= 'a' && *q <= 'z') *q -= 32;
+        if (ft8_dxped_normalise(text, me, norm, sizeof norm)) {
+            ESP_LOGI(TAG, "Fox/Hound compound '%s' -> '%s'", text, norm);
+            text = norm;
+            fox_form = true;
+        }
+    }
     if (!ft8_screen_extract_call(text, call, sizeof(call))) {
         return;
     }
-    // ⛔ THE WRITER MUST WAIT. A reader that gives up simply redraws a tick
-    // later; a decode dropped here is gone for good - the station never enters
+    spot_alert_decode(call, cat_get_frequency());   /* F02 */
+    // ⛔ THE WRITER MUST WAIT. A reader that gives up serves the last good table
+    // instead (get_rows, s_last_good) and catches up on its next tick;
+    // a decode dropped here is gone for good - the station never enters
     // the table, so it is missing from the list, from the occupancy map the
     // auto-answer gate reads, and from scan_for_reply_to_me(). A dropped
     // message addressed to US is a stalled QSO step, and nothing marks it as
@@ -311,6 +362,7 @@ void ft8_screen_record_decode(const char *text,
     memcpy(e->last_text, text, n);
     e->last_text[n] = '\0';
     e->last_utc   = utc_sec;
+    if (fox_form) e->fox_form_utc = utc_sec;
     e->last_score = (int16_t)score;
     e->last_snr_db = (int16_t)snr_db;
     e->last_freq  = (int16_t)freq_off;
@@ -330,13 +382,17 @@ void ft8_screen_record_decode(const char *text,
     ft8_screen_extract_grid(text, new_grid, FT8_GRID_MAX_LEN);
     if (new_grid[0]) {
         memcpy(e->last_grid, new_grid, FT8_GRID_MAX_LEN);
+        country_note_grid(e->call, e->last_grid);
     }
     e->heard_count++;
+    /* Logged AFTER the give: a log line is the slowest thing in here (on a
+     * busy PC it is a console write), and every reader waits for this lock. */
+    ft8_call_t logged = *e;
+    if (s_mutex) xSemaphoreGive(s_mutex);
     ESP_LOGI(TAG, "%s call=%-10s heard=%u score=%d freq=%d text='%s'",
              first_time ? "NEW " : "UPD ",
-             e->call, e->heard_count, e->last_score, e->last_freq,
-             e->last_text);
-    if (s_mutex) xSemaphoreGive(s_mutex);
+             logged.call, logged.heard_count, logged.last_score, logged.last_freq,
+             logged.last_text);
 }
 
 /* Look ONE station up by callsign. Exists so a caller that needs what a station
@@ -353,18 +409,26 @@ bool ft8_screen_find_call(const char *call, ft8_call_t *out)
 {
     if (!call || !call[0] || !out) return false;
     bool found = false;
+    /* On a timeout, answer from the last good table rather than "not heard" -
+     * same reason as get_rows(): a timeout is the holder being starved, not the
+     * station being absent. */
+    const ft8_call_t *tab = s_table;
+    SemaphoreHandle_t held = s_mutex;
     if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
-        ESP_LOGW(TAG, "find_call: mutex timeout");
-        return false;
+        ESP_LOGW(TAG, "find_call: mutex timeout - using the last good table");
+        if (!s_last_good_mutex || xSemaphoreTake(s_last_good_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return false;
+        held = s_last_good_mutex;
+        if (!s_last_good_valid) { xSemaphoreGive(held); return false; }
+        tab = s_last_good;
     }
     for (int i = 0; i < FT8_CALL_TABLE_SIZE; i++) {
-        if (!s_table[i].occupied) continue;
-        if (strcasecmp(s_table[i].call, call) != 0) continue;
-        *out = s_table[i];
+        if (!tab[i].occupied) continue;
+        if (strcasecmp(tab[i].call, call) != 0) continue;
+        *out = tab[i];
         found = true;
         break;
     }
-    if (s_mutex) xSemaphoreGive(s_mutex);
+    if (held) xSemaphoreGive(held);
     return found;
 }
 
@@ -395,6 +459,23 @@ void ft8_screen_get_all_bands(ft8_call_t *out, int max, int *count_out)
     get_rows(out, max, count_out, true);
 }
 
+/* Whether a row is still shown. A row not re-decoded within stale_sec has gone
+ * quiet - EXCEPT while our own TX is parity-locked: a row whose last decode
+ * landed on OUR TX parity cannot be re-heard (we transmit over every slot we'd
+ * decode it in), so its aging pauses, up to FT8_ROW_PAUSED_MAX_SEC. Row parity
+ * uses the active protocol's grid, same nearest-slot rounding as
+ * ft8_screen_view's E/O indicator. One function, so the live table and the
+ * last-good copy (see get_rows) cannot disagree about what is visible. */
+static bool row_visible(const ft8_call_t *r, int64_t now, int stale_sec,
+                        bool tx_lock, bool tx_even, int per_ms)
+{
+    int64_t age = now - r->last_utc;
+    if (age <= stale_sec) return true;
+    if (!tx_lock || age > FT8_ROW_PAUSED_MAX_SEC) return false;
+    int64_t sidx = ((int64_t)r->last_utc * 1000 + per_ms / 2) / per_ms;
+    return ((sidx % 2) == 0) == tx_even;
+}
+
 static void get_rows(ft8_call_t *out, int max, int *count_out, bool all_bands)
 {
     const char *cur_band = adif_log_band_for_freq(cat_get_frequency());
@@ -412,8 +493,32 @@ static void get_rows(ft8_call_t *out, int max, int *count_out, bool all_bands)
     bool tx_lock  = ft8_tx_get_parity_lock(&tx_even);
     int  per_ms   = ft8_op_mode_slot_ms();
     int  stale_sec = row_stale_sec();
+    int64_t now = (int64_t)time(NULL);
     if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
-        ESP_LOGW(TAG, "get_all: mutex timeout");
+        /* ⛔ A TIMEOUT MUST NOT READ AS AN EMPTY LIST. This used to return 0
+         * rows, and every caller took that at face value: the Tab5 list and the
+         * web UI drew a blank list until the next tick (Randy N4OPI, 2026-12-05:
+         * "the decodes window goes blank and the decodes re-appear a second
+         * later. Happens often"), and the robot, the QSO logic and the TX
+         * clear-frequency scan all saw "nobody on the band" for that call.
+         * Measured in his logs: 1073 timeouts in 2.1 h in one window. The holder
+         * is record_decode() on a starved priority-1 decode task (see its
+         * comment), so waiting longer here would stall the LVGL thread instead.
+         * Serve the last table a reader did see, filtered the same way but
+         * without freeing anything - expiry waits for a reader that owns the
+         * table. */
+        ESP_LOGW(TAG, "get_all: mutex timeout - serving the last good table");
+        if (s_last_good_mutex && xSemaphoreTake(s_last_good_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            if (s_last_good_valid) {
+                for (int i = 0; i < FT8_CALL_TABLE_SIZE; i++) {
+                    const ft8_call_t *r = &s_last_good[i];
+                    if (!r->occupied || !row_visible(r, now, stale_sec, tx_lock, tx_even, per_ms)) continue;
+                    if (n < max && (all_bands || same_band(r->dial_hz, cur_band))) out[n++] = *r;
+                }
+            }
+            xSemaphoreGive(s_last_good_mutex);
+        }
+        if (count_out) *count_out = n;
         return;
     }
     // Expire stale stations as we snapshot: anything not re-decoded within
@@ -422,25 +527,19 @@ static void get_rows(ft8_call_t *out, int max, int *count_out, bool all_bands)
     // both UTC seconds (slot start vs wall clock); valid because FT8 mode gates
     // on SNTP sync. Scan the whole table (not limited by max) so purging is
     // complete even if the caller's buffer fills.
-    int64_t now = (int64_t)time(NULL);
     for (int i = 0; i < FT8_CALL_TABLE_SIZE; i++) {
         if (!s_table[i].occupied) continue;
-        if (now - s_table[i].last_utc > stale_sec) {
-            if (tx_lock && (now - s_table[i].last_utc) <= FT8_ROW_PAUSED_MAX_SEC) {
-                // Row parity on the active protocol's grid (same nearest-slot
-                // rounding as ft8_screen_view's E/O indicator).
-                int64_t sidx = ((int64_t)s_table[i].last_utc * 1000 + per_ms / 2) / per_ms;
-                bool row_even = (sidx % 2) == 0;
-                if (row_even == tx_even) {
-                    // Our TX parity: aging paused, keep the row visible.
-                    if (n < max && (all_bands || same_band(s_table[i].dial_hz, cur_band))) out[n++] = s_table[i];
-                    continue;
-                }
-            }
+        if (!row_visible(&s_table[i], now, stale_sec, tx_lock, tx_even, per_ms)) {
             s_table[i].occupied = false;   // station went quiet — drop it
             continue;
         }
         if (n < max && (all_bands || same_band(s_table[i].dial_hz, cur_band))) out[n++] = s_table[i];
+    }
+    /* After s_mutex, never before - see s_last_good. A memcpy of ~11 KB. */
+    if (s_last_good_mutex && xSemaphoreTake(s_last_good_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        memcpy(s_last_good, s_table, sizeof(s_last_good));
+        s_last_good_valid = true;
+        xSemaphoreGive(s_last_good_mutex);
     }
     if (s_mutex) xSemaphoreGive(s_mutex);
     if (count_out) *count_out = n;
@@ -461,23 +560,25 @@ int ft8_screen_active_count(void)
     int  per_ms  = ft8_op_mode_slot_ms();
     int  stale_sec = row_stale_sec();
     const char *cur_band = adif_log_band_for_freq(cat_get_frequency());
+    /* A timeout counts the last good table, not zero - see get_rows(). */
+    const ft8_call_t *tab = s_table;
+    SemaphoreHandle_t held = s_mutex;
     if (s_mutex && xSemaphoreTake(s_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
-        ESP_LOGW(TAG, "active_count: mutex timeout");
-        return 0;
+        ESP_LOGW(TAG, "active_count: mutex timeout - counting the last good table");
+        if (!s_last_good_mutex || xSemaphoreTake(s_last_good_mutex, pdMS_TO_TICKS(50)) != pdTRUE) return 0;
+        held = s_last_good_mutex;
+        if (!s_last_good_valid) { xSemaphoreGive(held); return 0; }
+        tab = s_last_good;
     }
     int64_t now = (int64_t)time(NULL);
     int n = 0;
     for (int i = 0; i < FT8_CALL_TABLE_SIZE; i++) {
-        if (!s_table[i].occupied) continue;
-        if (now - s_table[i].last_utc > stale_sec) {
-            if (!(tx_lock && (now - s_table[i].last_utc) <= FT8_ROW_PAUSED_MAX_SEC)) continue;
-            int64_t sidx = ((int64_t)s_table[i].last_utc * 1000 + per_ms / 2) / per_ms;
-            if (((sidx % 2) == 0) != tx_even) continue;   // not our parity: genuinely stale
-        }
-        if (!same_band(s_table[i].dial_hz, cur_band)) continue;   /* as get_all() */
+        if (!tab[i].occupied) continue;
+        if (!row_visible(&tab[i], now, stale_sec, tx_lock, tx_even, per_ms)) continue;
+        if (!same_band(tab[i].dial_hz, cur_band)) continue;   /* as get_all() */
         n++;
     }
-    if (s_mutex) xSemaphoreGive(s_mutex);
+    if (held) xSemaphoreGive(held);
     return n;
 }
 
@@ -490,8 +591,14 @@ bool ft8_screen_slot_is_current(int64_t slot_sec)
     return slot_sec >= s_valid_from_utc;
 }
 
+static volatile int s_last_period = -1;
+void ft8_screen_set_last_period(int n) { s_last_period = n; }
+int  ft8_screen_get_last_period(void)  { return s_last_period; }
+int  ft8_screen_max_age_sec(void)      { return row_stale_sec(); }
+
 void ft8_screen_clear(void)
 {
+    s_last_period = -1;
     /* ⛔ THE LIST REFILLED FROM THE OLD BAND (operator, 2026-11-22, seen on
      * bench1): 20 m -> 40 m, and 20 m stations stayed
      * until they aged out. The clear itself worked; decodes of the slot
@@ -506,6 +613,12 @@ void ft8_screen_clear(void)
         return;
     }
     memset(s_table, 0, sizeof(s_table));
+    /* The last-good copy goes too, or a reader that times out right after a
+     * band change would put the old band's stations back on the screen. */
+    if (s_last_good_mutex && xSemaphoreTake(s_last_good_mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        s_last_good_valid = false;
+        xSemaphoreGive(s_last_good_mutex);
+    }
     ESP_LOGI(TAG, "decode list cleared");
     if (s_mutex) xSemaphoreGive(s_mutex);
 }

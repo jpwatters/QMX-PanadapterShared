@@ -1,3 +1,4 @@
+#include "esp_attr.h"   // EXT_RAM_BSS_ATTR
 #include "settings.h"
 #include "util/format_freq.h"   // #302: g_freq_style, applied on set
 #include "util/gpio_relay.h"    // relay polarity, applied on set (same reason)
@@ -106,6 +107,8 @@ static const char *TAG = "settings";
 #define KEY_RELAY_PORT   "relay_port"
 #define KEY_QRZ_LU_USER  "qrz_lu_user"
 #define KEY_QRZ_LU_PASS  "qrz_lu_pass"
+#define KEY_HQ_USER      "hamqth_user"  /* HamQTH lookup, States (issue 25) */
+#define KEY_HQ_PASS      "hamqth_pass"
 #define KEY_EQSL_UPLOADED "eqsl_upl_n"
 #define KEY_CL_URL       "cl_url"
 #define KEY_CL_KEY       "cl_key"
@@ -126,6 +129,8 @@ static const char *TAG = "settings";
 #define KEY_DISP_FLIP    "disp_flip"
 #define KEY_QMX_VOL      "qmx_vol_db"
 #define KEY_CW_TX_OFF    "cw_tx_off"
+#define KEY_CW_SEND_WPM  "cw_send_wpm"
+#define KEY_CW_KS_REST   "cw_ks_rest"
 #define KEY_CQ_LISTEN    "cq_listen"
 #define KEY_SWR_LIMIT    "swr_lim"
 #define KEY_JS8_SUBMODE  "js8_sub"
@@ -141,6 +146,7 @@ static const char *TAG = "settings";
 #define KEY_HP_MUTE      "hp_mute"
 #define KEY_ACT_TYPE     "act_type"
 #define KEY_ACT_REF      "act_ref"
+#define KEY_ACT_SIG      "act_sig"
 #define KEY_BP_REGION    "bp_region"
 #define KEY_DISTANCE_MILES "dist_miles"
 #define KEY_FREQ_SEP       "freq_sep"
@@ -299,7 +305,7 @@ static const char *TAG = "settings";
  * taken every one of them while the comment still said 62. Bumped to 5 words
  * rather than land the next person on a full bitmap behind a wrong number.
  * Cost is 4 bytes. Recount before trusting this figure again. */
-#define DIRTY_WORDS      6                        /* 192 bits; highest used 169, 22 spare */
+#define DIRTY_WORDS      6                        /* 192 bits; highest used 173, 18 spare */
 #define DIRTY_BITS_MAX   (DIRTY_WORDS * 32)
 
 typedef struct { uint32_t w[DIRTY_WORDS]; } dirty_t;
@@ -524,6 +530,10 @@ static inline bool dirty_test_any(const dirty_t *d, const uint8_t *bits, size_t 
 #define DIRTY_FT8_CQPAR       166  /* TXCQ period: any / even / odd */
 #define DIRTY_FT8_HOPSPL      167  /* hop CQ split: EVEN 1st half, ODD 2nd */
 #define DIRTY_WSPR_HOPST      168  /* WSPR hop stay, 2-min cycles */
+#define DIRTY_HQ_USER         169  /* HamQTH lookup username, States (issue 25) */
+#define DIRTY_HQ_PASS         170  /* HamQTH lookup password */
+#define DIRTY_CW_SEND_WPM     171  /* F36 */
+#define DIRTY_CW_KS_REST      172  /* F36 */
 #define DIRTY_MY_STATE        144  /* US state, for the directed-CQ filter */
 #define DIRTY_SPEC_PEAK       145  /* spectrum peak-hold window (A4) */
 #define DIRTY_CW_PEAK         146  /* CW audio peak filter width (A4) */
@@ -547,7 +557,7 @@ static inline bool dirty_test_any(const dirty_t *d, const uint8_t *bits, size_t 
 #define DIRTY_CW_CONTEST       159  /* contest name/ID */
 #define DIRTY_RTTY             160  /* R019 RTTY receive settings blob - first bit of word 6 */
 #define DIRTY_RTTY_CONTEST     161  /* R030 RTTY contest blob */
-#define DIRTY_RELAY           169  /* network radio: relay_host + relay_port (142-168 are upstream's) */
+#define DIRTY_RELAY           173  /* network radio: relay_host + relay_port (142-172 are upstream's) */
 
 // Bits that actually affect config_io_export()'s output (storage/config_io.c).
 // Bookkeeping bits like DIRTY_LAST_TIME (rewritten by the continuous time-sync
@@ -569,7 +579,7 @@ static const uint8_t s_config_export_bits[] = {
     DIRTY_ZOOM, DIRTY_BRIGHTNESS, DIRTY_CQ_MSG0, DIRTY_CQ_MSG1,
     DIRTY_CQ_MSG2, DIRTY_CQ_SEL, DIRTY_ONBOARDED, DIRTY_FT8_FILT,
     DIRTY_WIFI_ENABLED, DIRTY_QMX_GPS, DIRTY_FREQ_KP_CALC,
-    DIRTY_QRZ_KEY, DIRTY_QRZ_LU_USER, DIRTY_QRZ_LU_PASS, DIRTY_EQSL_USER, DIRTY_EQSL_PSWD,
+    DIRTY_QRZ_KEY, DIRTY_QRZ_LU_USER, DIRTY_QRZ_LU_PASS, DIRTY_HQ_USER, DIRTY_HQ_PASS, DIRTY_EQSL_USER, DIRTY_EQSL_PSWD,
     DIRTY_RELAY,
     DIRTY_CL_URL, DIRTY_CL_KEY, DIRTY_CL_STATION,
     DIRTY_WF_BLACK, DIRTY_WF_CONTRAST, DIRTY_WF_BLEND, DIRTY_WF_WINDOW,
@@ -579,7 +589,7 @@ static const uint8_t s_config_export_bits[] = {
     DIRTY_TX_TONE_HZ, DIRTY_TX_TONE_HOLD, DIRTY_CQ_MAX_CALLS, DIRTY_JS8_SUBMODE,
     DIRTY_CW_MSG0, DIRTY_CW_MSG0 + 1, DIRTY_CW_MSG0 + 2, DIRTY_CW_MSG0 + 3,
     DIRTY_CW_MSG0 + 4, DIRTY_CW_MSG5, DIRTY_CW_PARK,
-    DIRTY_SPOTS_EN, DIRTY_RBN_EN, DIRTY_SPOTMAP_EN, DIRTY_WIFI_KNOWN, DIRTY_CW_TX_OFFSET,
+    DIRTY_SPOTS_EN, DIRTY_RBN_EN, DIRTY_SPOTMAP_EN, DIRTY_WIFI_KNOWN, DIRTY_CW_TX_OFFSET, DIRTY_CW_SEND_WPM,
     DIRTY_CQ_LISTEN, DIRTY_SWR_LIMIT, DIRTY_PSK_RX_EN, DIRTY_BT_MOUSE_EN,
     DIRTY_CLUSTER_EN, DIRTY_SOTA_EN, DIRTY_HOUND_MODE,
     DIRTY_WSPR_EN,   /* joins because config_io_export() now prints wspr_enabled */
@@ -618,7 +628,7 @@ static const uint8_t s_config_export_bits[] = {
 // Known WiFi networks, most-recently-used first. Deliberately outside
 // qmx_settings_t / s_pending so the hot settings_load_all() copies do not carry
 // it; see settings.h. Loaded in settings_init(), written on DIRTY_WIFI_KNOWN.
-static wifi_known_t s_known[WIFI_KNOWN_MAX];
+static EXT_RAM_BSS_ATTR wifi_known_t s_known[WIFI_KNOWN_MAX];
 static int          s_known_n = 0;
 
 // Designated-preferred WiFi network (Randy N4OPI, 2026-09-23: multiple sites
@@ -868,6 +878,8 @@ static void flush_task(void *arg)
         }
         if (dirty_test(&dirty_local, DIRTY_QRZ_LU_USER))   nvs_set_str(s_nvs, KEY_QRZ_LU_USER, snap->qrz_lookup_user);
         if (dirty_test(&dirty_local, DIRTY_QRZ_LU_PASS))   nvs_set_str(s_nvs, KEY_QRZ_LU_PASS, snap->qrz_lookup_pass);
+        if (dirty_test(&dirty_local, DIRTY_HQ_USER))       nvs_set_str(s_nvs, KEY_HQ_USER, snap->hamqth_user);
+        if (dirty_test(&dirty_local, DIRTY_HQ_PASS))       nvs_set_str(s_nvs, KEY_HQ_PASS, snap->hamqth_pass);
         if (dirty_test(&dirty_local, DIRTY_EQSL_UPLOADED)) nvs_set_u32(s_nvs, KEY_EQSL_UPLOADED, snap->eqsl_uploaded_n);
         if (dirty_test(&dirty_local, DIRTY_CL_URL))      nvs_set_str(s_nvs, KEY_CL_URL, snap->cloudlog_url);
         if (dirty_test(&dirty_local, DIRTY_CL_KEY))      nvs_set_str(s_nvs, KEY_CL_KEY, snap->cloudlog_key);
@@ -887,6 +899,8 @@ static void flush_task(void *arg)
         if (dirty_test(&dirty_local, DIRTY_DISP_FLIP))   nvs_set_u8(s_nvs, KEY_DISP_FLIP, snap->display_flip ? 1 : 0);
         if (dirty_test(&dirty_local, DIRTY_QMX_VOL))     nvs_set_u8(s_nvs, KEY_QMX_VOL,   snap->qmx_vol_db);
         if (dirty_test(&dirty_local, DIRTY_CW_TX_OFFSET)) nvs_set_i16(s_nvs, KEY_CW_TX_OFF, snap->cw_tx_offset_hz);
+        if (dirty_test(&dirty_local, DIRTY_CW_SEND_WPM)) nvs_set_u8(s_nvs, KEY_CW_SEND_WPM, snap->cw_send_wpm);
+        if (dirty_test(&dirty_local, DIRTY_CW_KS_REST)) nvs_set_u8(s_nvs, KEY_CW_KS_REST, snap->cw_ks_restore);
         if (dirty_test(&dirty_local, DIRTY_SWR_LIMIT))    nvs_set_u8(s_nvs, KEY_SWR_LIMIT, snap->swr_limit_x10);
         if (dirty_test(&dirty_local, DIRTY_JS8_SUBMODE)) nvs_set_u8(s_nvs, KEY_JS8_SUBMODE, snap->js8_submode);
         if (dirty_test(&dirty_local, DIRTY_JS8_ALT_SUB)) nvs_set_u8(s_nvs, KEY_JS8_ALT_SUB, snap->js8_alt_submode);
@@ -902,6 +916,7 @@ static void flush_task(void *arg)
         if (dirty_test(&dirty_local, DIRTY_ACTIVATION)) {
             nvs_set_u8(s_nvs, KEY_ACT_TYPE, snap->act_type);
             nvs_set_str(s_nvs, KEY_ACT_REF, snap->act_ref);
+            nvs_set_str(s_nvs, KEY_ACT_SIG, snap->act_sig);
         }
         if (dirty_test(&dirty_local, DIRTY_BP_REGION))   nvs_set_u8(s_nvs, KEY_BP_REGION, snap->bandplan_region);
         if (dirty_test(&dirty_local, DIRTY_DISTANCE_MILES)) nvs_set_u8(s_nvs, KEY_DISTANCE_MILES, snap->distance_in_miles ? 1 : 0);
@@ -934,7 +949,7 @@ static void flush_task(void *arg)
         // file-local scratch is safe. (Learned the hard way on 2026-08-05: the
         // stack version crash-looped with a stack-protection fault here AND in
         // the system event task.)
-        static wifi_known_t kn[WIFI_KNOWN_MAX];
+        static EXT_RAM_BSS_ATTR wifi_known_t kn[WIFI_KNOWN_MAX];
         uint8_t kn_n;
         xSemaphoreTake(s_mutex, portMAX_DELAY);
         memcpy(kn, s_known, sizeof(kn));
@@ -1248,6 +1263,8 @@ static void load_from_nvs(qmx_settings_t *out)
     out->qrz_uploaded_n = 0;
     out->qrz_lookup_user[0] = '\0';
     out->qrz_lookup_pass[0] = '\0';
+    out->hamqth_user[0] = '\0';
+    out->hamqth_pass[0] = '\0';
     out->eqsl_user[0] = '\0';
     out->eqsl_pswd[0] = '\0';
     out->relay_host[0] = '\0';
@@ -1373,9 +1390,9 @@ static void load_from_nvs(qmx_settings_t *out)
      * stored 0 that still wins on load. A default change cannot undo a
      * decision somebody made.
      *
-     * Two gates still stand between this and the air: nothing is sent without
-     * a callsign AND grid (status reads "no call/grid"), and no callsign is
-     * published until it has been heard more than once. See net/wsprnet.h. */
+     * One gate still stands between this and the air: nothing is sent without
+     * a callsign AND grid (status reads "no call/grid"). The heard-twice gate
+     * was removed 2026-12-03 on measurement. See net/wsprnet.h. */
     out->wspr_net_en   = true;
     out->ft8_op_mode = 0;     // FT8
     out->charge_limit_en  = DEF_CHARGE_LIM_EN;
@@ -1505,6 +1522,9 @@ static void load_from_nvs(qmx_settings_t *out)
     { uint8_t b; if (nvs_get_u8(s_nvs, KEY_RXA_AGCOFF, &b) == ESP_OK) out->rxaud_agc_off = (b != 0); }
     { uint8_t b; if (nvs_get_u8(s_nvs, KEY_HP_MUTE,    &b) == ESP_OK) out->hp_mute_en     = (b != 0); }
     nvs_get_u8(s_nvs, KEY_ACT_TYPE, &out->act_type);
+    out->act_sig[0] = '\0';
+    sz = sizeof(out->act_sig);
+    nvs_get_str(s_nvs, KEY_ACT_SIG, out->act_sig, &sz);
     out->act_ref[0] = '\0';
     sz = sizeof(out->act_ref);
     nvs_get_str(s_nvs, KEY_ACT_REF, out->act_ref, &sz);
@@ -1535,6 +1555,12 @@ static void load_from_nvs(qmx_settings_t *out)
     out->qrz_lookup_pass[0] = '\0';
     sz = sizeof(out->qrz_lookup_pass);
     nvs_get_str(s_nvs, KEY_QRZ_LU_PASS, out->qrz_lookup_pass, &sz);
+    out->hamqth_user[0] = '\0';
+    sz = sizeof(out->hamqth_user);
+    nvs_get_str(s_nvs, KEY_HQ_USER, out->hamqth_user, &sz);
+    out->hamqth_pass[0] = '\0';
+    sz = sizeof(out->hamqth_pass);
+    nvs_get_str(s_nvs, KEY_HQ_PASS, out->hamqth_pass, &sz);
     out->eqsl_user[0] = '\0';
     sz = sizeof(out->eqsl_user);
     nvs_get_str(s_nvs, KEY_EQSL_USER, out->eqsl_user, &sz);
@@ -1603,6 +1629,8 @@ static void load_from_nvs(qmx_settings_t *out)
             out->cw_tx_offset_hz = i16v;
         }
     }
+    if (nvs_get_u8(s_nvs, KEY_CW_SEND_WPM, &u8v) == ESP_OK) out->cw_send_wpm = (u8v >= 5 && u8v <= 40) ? u8v : 0;
+    if (nvs_get_u8(s_nvs, KEY_CW_KS_REST, &u8v) == ESP_OK) out->cw_ks_restore = u8v;
     if (nvs_get_u8(s_nvs, KEY_BP_REGION, &u8v) == ESP_OK) out->bandplan_region = (u8v <= 3) ? u8v : 0;
     if (nvs_get_u8(s_nvs, KEY_DISTANCE_MILES, &u8v) == ESP_OK) out->distance_in_miles = (u8v != 0);
     /* Anything other than the two known styles falls back to the historical
@@ -1891,6 +1919,21 @@ static void load_from_nvs(qmx_settings_t *out)
  *
  * The narrow accessors are the real fix and they stay: settings_get_upload_cursors(),
  * settings_get_spots_lane(), settings_get_wifi_static(), settings_wifi_known_count(). */
+static EXT_RAM_BSS_ATTR qmx_settings_t s_spare_buf;
+
+qmx_settings_t *settings_buf_alloc(void)
+{
+    qmx_settings_t *p = heap_caps_calloc(1, sizeof(*p), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) return p;
+    ESP_LOGE(TAG, "settings buffer: no memory, using the shared spare");
+    return &s_spare_buf;
+}
+
+void settings_buf_free(qmx_settings_t **p)
+{
+    if (p && *p && *p != &s_spare_buf) heap_caps_free(*p);
+}
+
 void settings_load_all(qmx_settings_t *out)
 {
     if (!out) return;
@@ -2527,11 +2570,11 @@ void settings_set_cw_cal_hz(int16_t hz)
  * would. 1 = FT4, 2 = JS8, anything else = FT8. */
 uint32_t settings_get_ftx_freq_hz(uint8_t op_mode)
 {
-    qmx_settings_t c; settings_load_all(&c);
+    SETTINGS_ON_HEAP(c); settings_load_all(c);
     switch (op_mode) {
-        case 1:  return c.ft4_freq_hz;
-        case 2:  return c.js8_freq_hz;
-        default: return c.ft8_freq_hz;
+        case 1:  return c->ft4_freq_hz;
+        case 2:  return c->js8_freq_hz;
+        default: return c->ft8_freq_hz;
     }
 }
 void settings_set_ftx_freq_hz(uint8_t op_mode, uint32_t hz)
@@ -2573,6 +2616,16 @@ void settings_set_ft8_filters(const ft8_filters_t *f)
     mark_dirty(DIRTY_FT8_FILT);
 }
 
+// Narrow accessor for ft8_qso_advance()'s busy-abandon (issue #30).
+bool settings_get_ft8_keep_calling_busy(void)
+{
+    if (!s_ready) return false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool v = s_pending.ft8_filters.keep_calling_busy;
+    xSemaphoreGive(s_mutex);
+    return v;
+}
+
 // Narrow accessor for the decode-row tap (ft8_screen_view.c row_activate),
 // on taskLVGL - same reason as settings_get_ft8_skip_tx1() below.
 bool settings_get_ft8_tap_auto_work(void)
@@ -2592,6 +2645,15 @@ bool settings_get_ft8_tap_auto_work(void)
  * Preset button, 1 Hz). A settings_load_all() there put a 4268 B
  * qmx_settings_t on the stack and crashed httpd (Stack protection fault,
  * bench1 2026-11-25, 7005d57a). */
+uint16_t settings_get_wspr_hop_mask(void)
+{
+    if (!s_ready) return 0;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    uint16_t v = s_pending.wspr_hop_mask;
+    xSemaphoreGive(s_mutex);
+    return v;
+}
+
 uint16_t settings_get_ft8_hop_mask(void)
 {
     if (!FT8_HOP_ENABLED) return 0;   /* kill switch - settings.h */
@@ -2643,6 +2705,24 @@ int settings_get_ft8_cq_parity(void)
     if (!s_ready) return -1;
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     int v = s_pending.ft8_cq_parity;
+    xSemaphoreGive(s_mutex);
+    return v;
+}
+
+bool settings_get_roster_lotw_only(void)
+{
+    if (!s_ready) return false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool v = s_pending.ft8_filters.roster_lotw_only;
+    xSemaphoreGive(s_mutex);
+    return v;
+}
+
+bool settings_get_roster_wavelog(void)
+{
+    if (!s_ready) return false;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool v = s_pending.ft8_filters.roster_wavelog;
     xSemaphoreGive(s_mutex);
     return v;
 }
@@ -3327,6 +3407,45 @@ void settings_set_cw_tx_offset_hz(int16_t hz)
     mark_dirty(DIRTY_CW_TX_OFFSET);
 }
 
+void settings_set_cw_send_wpm(uint8_t wpm)
+{
+    if (!s_ready) return;
+    if (wpm) wpm = wpm < 5 ? 5 : wpm > 40 ? 40 : wpm;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_pending.cw_send_wpm == wpm) { xSemaphoreGive(s_mutex); return; }
+    s_pending.cw_send_wpm = wpm;
+    xSemaphoreGive(s_mutex);
+    mark_dirty(DIRTY_CW_SEND_WPM);
+}
+
+uint8_t settings_get_cw_send_wpm(void)
+{
+    if (!s_ready) return 0;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    uint8_t v = s_pending.cw_send_wpm;
+    xSemaphoreGive(s_mutex);
+    return v;
+}
+
+void settings_set_cw_ks_restore(uint8_t wpm_p1)
+{
+    if (!s_ready) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_pending.cw_ks_restore == wpm_p1) { xSemaphoreGive(s_mutex); return; }
+    s_pending.cw_ks_restore = wpm_p1;
+    xSemaphoreGive(s_mutex);
+    mark_dirty(DIRTY_CW_KS_REST);
+}
+
+uint8_t settings_get_cw_ks_restore(void)
+{
+    if (!s_ready) return 0;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    uint8_t v = s_pending.cw_ks_restore;
+    xSemaphoreGive(s_mutex);
+    return v;
+}
+
 void settings_set_cq_listen_every(uint8_t n)
 {
     if (!s_ready) return;
@@ -3415,6 +3534,12 @@ void settings_set_activation(uint8_t type, const char *ref)
     if (type >= settings_activation_type_count() || !clean[0]) {
         type = 0; clean[0] = '\0';
     }
+    if (type == SETTINGS_ACT_OTHER) {        // "Other" needs a programme name
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        bool named = s_pending.act_sig[0] != '\0';
+        xSemaphoreGive(s_mutex);
+        if (!named) { type = 0; clean[0] = '\0'; }
+    }
 
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     bool same = (s_pending.act_type == type) && (strcmp(s_pending.act_ref, clean) == 0);
@@ -3501,14 +3626,73 @@ static const struct {
       "World Castles Award - castles and fortifications.", 0 },
     { "WWBOTA", NULL,          "DL-00123",
       "Bunkers on the Air - military bunkers and defence works.", 0 },
+    /* 8 = SETTINGS_ACT_OTHER: any other programme, its name kept in act_sig. */
+    { "Other",  NULL,          "reference",
+      "Any other programme - pick the place under Places nearby.", 0 },
+    /* 9.. : one per kind of place. No ADIF field of their own, so MY_SIG. */
+    { "LLOTA",  NULL,          "LLDK-0001",
+      "Lagos y Lagunas on the Air - lakes and lagoons.", 0 },
+    { "ARLHS",  NULL,          "DEN-001",
+      "Amateur Radio Lighthouse Society - lighthouses.", 0 },
+    { "BOTA",   NULL,          "reference",
+      "Beaches on the Air - beaches.", 0 },
+    { "MOTA",   NULL,          "X12345",
+      "Mills on the Air - windmills and watermills.", 0 },
+    { "Towers", NULL,          "DKR-0001",
+      "Towers on the Air - lookout and other towers.", 0 },
+    { "HOTA",   NULL,          "DK-H0001",
+      "History on the Air - historic sites.", 0 },
+    { "SIOTA",  NULL,          "VK-ABC1",
+      "Silos on the Air - grain silos.", 0 },
+    { "PARC",   NULL,          "DK-HO-0070",
+      "Protected Area Radio Community - protected areas.", 0 },
+    { "PPOTA",  NULL,          "reference",
+      "Pueblos y Parajes on the Air - towns and villages.", 0 },
+    { "BIWOTA", NULL,          "reference",
+      "British Inland Waterways on the Air - canals and rivers.", 0 },
+    { "Railways", NULL,        "reference",
+      "Railways on the Air - railways and stations.", 0 },
+    { "Toilets", NULL,         "reference",
+      "Toilets on the Air - public toilets.", 0 },
 };
 #define ACT_N ((uint8_t)(sizeof(k_act) / sizeof(k_act[0])))
 
 uint8_t settings_activation_type_count(void) { return ACT_N; }
 
+void settings_set_activation_sig(const char *sig)
+{
+    if (!s_ready || !sig) return;
+    char clean[10];
+    size_t n = 0;
+    for (; *sig && n < sizeof clean - 1; sig++)
+        if ((unsigned char)*sig > ' ' && (unsigned char)*sig < 127 && *sig != '<')
+            clean[n++] = *sig;
+    clean[n] = '\0';
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    bool same = !strcmp(s_pending.act_sig, clean);
+    if (!same) strcpy(s_pending.act_sig, clean);
+    xSemaphoreGive(s_mutex);
+    if (!same) mark_dirty(DIRTY_ACTIVATION);
+}
+
 const char *settings_activation_sig_name_for(uint8_t type)
 {
+    if (type == SETTINGS_ACT_OTHER && s_ready) {
+        static char name[10];
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        snprintf(name, sizeof name, "%s", s_pending.act_sig);
+        xSemaphoreGive(s_mutex);
+        if (name[0]) return name;
+    }
     return (type > 0 && type < ACT_N) ? k_act[type].sig : NULL;
+}
+
+const char *settings_activation_other_label(void)
+{
+    const char *name = settings_activation_sig_name_for(SETTINGS_ACT_OTHER);
+    for (uint8_t t = 1; name && t < ACT_N; t++)
+        if (t != SETTINGS_ACT_OTHER && !strcmp(k_act[t].sig, name)) return "Other";
+    return name;
 }
 
 const char *settings_activation_ref_hint(uint8_t type)
@@ -4014,6 +4198,45 @@ void settings_get_bandplan(uint8_t *region_out, char grid_out[8])
     if (region_out) *region_out = s_pending.bandplan_region;
     if (grid_out)   memcpy(grid_out, s_pending.my_grid, sizeof(s_pending.my_grid));
     xSemaphoreGive(s_mutex);
+}
+
+static void set_str_field(char *dst, size_t sz, const char *v, int bit)
+{
+    if (!s_ready) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    snprintf(dst, sz, "%s", v ? v : "");
+    xSemaphoreGive(s_mutex);
+    mark_dirty(bit);
+}
+
+void settings_set_hamqth_user(const char *user)
+{
+    set_str_field(s_pending.hamqth_user, sizeof s_pending.hamqth_user, user, DIRTY_HQ_USER);
+}
+
+void settings_set_hamqth_pass(const char *pass)
+{
+    set_str_field(s_pending.hamqth_pass, sizeof s_pending.hamqth_pass, pass, DIRTY_HQ_PASS);
+}
+
+void settings_get_hamqth_creds(char user[40], char pass[40])
+{
+    if (user) user[0] = '\0';
+    if (pass) pass[0] = '\0';
+    if (!s_ready) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (user) memcpy(user, s_pending.hamqth_user, sizeof(s_pending.hamqth_user));
+    if (pass) memcpy(pass, s_pending.hamqth_pass, sizeof(s_pending.hamqth_pass));
+    xSemaphoreGive(s_mutex);
+}
+
+uint8_t settings_get_roster_sub_groups(void)
+{
+    if (!s_ready) return 0;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    uint8_t v = s_pending.ft8_filters.roster_sub_groups;
+    xSemaphoreGive(s_mutex);
+    return v;
 }
 
 void settings_get_qrz_lookup_creds(char user[40], char pass[40])

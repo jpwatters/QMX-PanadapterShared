@@ -1,7 +1,7 @@
-From 8ee894626b6ea731f767329a36f8fe3ae60c599c Mon Sep 17 00:00:00 2001
+From c6137376ac8849e301a7e250e9d4e0874f0a5664 Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Thu, 15 Oct 2026 06:29:06 -0500
-Subject: [PATCH 25/54] Mac scripts and project PDF: paths point at
+Subject: [PATCH 25/55] Mac scripts and project PDF: paths point at
  ~/src/QMX-Panadapter-NAS
 
 mac-build-flash.sh and mac-capture-serial.sh named the old work tree

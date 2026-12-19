@@ -226,14 +226,14 @@ ft8_op_mode_t ft8_op_mode_get(void)
     // module exists.
     if (!s_op_mode_loaded) {
         s_op_mode_loaded = true;
-        qmx_settings_t cfg;
-        settings_load_all(&cfg);
+        SETTINGS_ON_HEAP(cfg);
+        settings_load_all(cfg);
         /* Three-way now, and an unknown or unimplemented stored value falls
          * back to FT8 rather than to whatever the enum's first member is. A
          * device that stored JS8 before it worked must not come up in it. */
-        if (cfg.ft8_op_mode == (uint8_t)FT8_OP_MODE_FT4) {
+        if (cfg->ft8_op_mode == (uint8_t)FT8_OP_MODE_FT4) {
             s_op_mode = FT8_OP_MODE_FT4;
-        } else if (cfg.ft8_op_mode == (uint8_t)FT8_OP_MODE_JS8 &&
+        } else if (cfg->ft8_op_mode == (uint8_t)FT8_OP_MODE_JS8 &&
                    ftx_protocol_is_implemented(FTX_PROTOCOL_JS8)) {
             s_op_mode = FT8_OP_MODE_JS8;
         } else {
@@ -548,43 +548,20 @@ static volatile bool  s_ft8_running  = false;
 static volatile uint32_t s_decode_jobs_queued = 0;
 static volatile uint32_t s_decode_jobs_done   = 0;
 
-/* ⭐ THE "RX: n decoded" LINE AND THE PIECE PASS (2026-11-22, operator on
- * the glass: "A LOT of stations decoded and streaming into the Tab5 screen -
- * but the text line in the pane is not following along").
- *
- * It is not an overrun and it is not a refresh problem. The line is written
- * ONCE per slot, at the end of decode_slot(), and wsx_piece_pass() runs AFTER
- * decode_slot() has returned - it must, so the TX hold never waits for it.
- * Every piece decode therefore arrives after the number was latched. The pane
- * already refreshes (the pass calls ft8_screen_view_request_refresh()), which
- * is exactly why the rows appear while the count does not move.
- *
- * MEASURED on bench1 over 4087 on-air slots: the pass adds 1.68 decodes a
- * slot, +12.5 %. So the glass was under-reporting by that much, every slot.
- *
- * Both of these are touched only by the decode task - decode_slot() and
- * wsx_piece_pass() run in the same loop of it - so no lock is needed. */
-static int  s_rx_line_n = 0;           /* the count the line last showed */
+/* ⭐ THE LAST-PERIOD COUNT (Randy N4OPI / operator, 2026-12-13): ONE number per
+ * RX period, published only when every pass has finished. decode_slot() leaves
+ * its count here, wsx_piece_pass() adds what it finds, and the decode task then
+ * publishes. It used to be the status line "RX: n decoded", which changed a few
+ * seconds later and vanished during TX. JS8 still uses that line.
+ * Decode task only, so no lock. */
+static int     s_period_pending = -1;
+static int64_t s_period_slot    = 0;
 
-/* ⭐ HAS ANY CYCLE DECODED YET?
- *
- * The one thing the capture task needs to know before it writes
- * "RX: capturing...": that message is shown only until the first cycle has
- * produced a count, because after that the count is the better text and the
- * two writers were racing for the same slot - see the comment at that write,
- * and 3f303fdd for the measurement.
- *
- * This briefly carried the last four cycles' counts as well, for a second
- * pane line ("last 2: 24  19", 6c27b9e0). The operator removed that line the
- * same day - "it does not add more information i think" - once the race was
- * fixed and the first line stopped losing its number. The history existed to
- * survive a fault that no longer happens; only this flag is still earned.
- *
- * Written by the decode task, read by the capture task, no lock: one
- * single-word RV32 store that only ever goes 0 -> 1. */
+/* Has any cycle decoded yet? The capture task writes "RX: capturing..." only
+ * until one has, so it does not overwrite the status line in the race recorded
+ * at that write (3f303fdd). Decode task writes, capture task reads, no lock:
+ * one single-word store that only goes 0 -> 1. */
 static volatile int s_cyc_valid = 0;
-
-static char s_rx_line[48] = { 0 };     /* byte-for-byte what we wrote */
 // True for the whole lifetime of one ft8_task (capture) instance. A fast
 // Panadapter<->FT8 toggle could otherwise spawn a SECOND ft8_task before the
 // first finished tearing down; the two clobber the shared s_decode_queue and
@@ -931,12 +908,15 @@ static void slotcap_take(const float *src, uint32_t n, int64_t slot_sec,
 // monitor_process is called only from the capture task, one monitor at a time,
 // strictly sequentially (captures never overlap; decode works on the pre-built
 // waterfall and never touches the FFT), so a single shared config is race-free.
-// Sharing exists to force the hot FFT buffer into fast INTERNAL SRAM: with the
-// per-monitor buffers monitor_init allocates, only the first won the scarce-
-// internal-RAM lottery and the second spilled to PSRAM, making its STFT ~10x
-// slower (measured) and collapsing decode on every slot that landed on it -
-// especially in FT4, whose tight 7.5 s slot can't absorb a 4.9 s STFT. One
-// shared buffer also halves the pool's internal-RAM footprint.
+// Sharing was first made to force the hot FFT buffer into INTERNAL SRAM: with
+// per-monitor buffers, only the first won the internal-RAM lottery and the
+// second spilled to PSRAM, making its STFT ~10x slower (measured) on the
+// monitor that spilled. ⚠ That reason no longer holds: since 7da2bd8e the
+// shared buffer is ALWAYS PSRAM (an internal one crash-looped the boot - see
+// build_monitor_pool()). The steady state was PSRAM on ~110 boots before that,
+// STFT p50 ~1140 ms over 8328 slots on v2.1.2, inside the deadline. What the
+// sharing still buys: every monitor gets the SAME memory, so no slot pays a
+// different STFT cost, and one buffer instead of one per monitor.
 static void         *s_shared_fft_work = NULL;
 static kiss_fftr_cfg s_shared_fft_cfg  = NULL;
 static bool          s_shared_fft_internal = false;  // diag: did it land internal?
@@ -1139,65 +1119,16 @@ static bool build_monitor_pool(ftx_protocol_t proto)
                      (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
             return false;
         }
-        /* Relocate the STFT window (~15 KB) to PSRAM. monitor_init malloc()s it,
-         * and at <16 KB it lands in scarce INTERNAL RAM (the 16 KB PSRAM-spill
-         * threshold) - across the pool that starves internal heap (main runs at
-         * ~39 KB free in FT8; without this we drop to ~7 KB). The window is
-         * read-only in monitor_process, so PSRAM costs nothing on the hot path.
-         *
-         * ⛔⛔ last_frame MOVES TOO, AND THE LINE THAT USED TO BE HERE WAS
-         * WRONG. It said "last_frame stays internal since it's written every
-         * block" - the reasoning is sound and the outcome was the opposite,
-         * because "internal" on this part is not one kind of memory.
-         *
-         * MEASURED on bench1 2026-10-30 (T133), read off the board rather than
-         * inferred - the slot line carries the pool index and the pool prints
-         * where each buffer landed:
-         *
+        /* The STFT window and last_frame are allocated in PSRAM by
+         * monitor_init() itself since 2026-12-01 (components/ft8_lib/common/
+         * monitor.c, stft_alloc) - this block used to move them afterwards.
+         * The measurement that decided PSRAM (T133, bench1 2026-10-30):
          *     mon 0  last_frame 0x5010c0ac INTERNAL   stft p50 2154 ms
          *     mon 1  last_frame 0x492a79dc PSRAM      stft p50  873 ms
-         *
-         * No overlap at all between the two populations over 11 slots, and
-         * nothing else differs: both windows and both waterfalls are in PSRAM
-         * and timedata/freqdata/fft_work are the same shared pointers on both.
-         *
-         * ⭐ THE ADDRESS IS THE ANSWER. 0x5010c0ac is inside SOC_RTC_DRAM_LOW
-         * 0x50108000 .. 0x50110000 (soc.h) - that is the 32 KB LP/RTC SRAM,
-         * NOT the main L2 DRAM at 0x4ff00000. esp_ptr_internal() calls it
-         * internal and the generic heap hands it out, but reached from the HP
-         * core it is far slower than cached PSRAM - and monitor_process()
-         * memmoves the whole of last_frame twice per block, 93 x 2 x 15360 B
-         * a slot, which is the most memory-bound loop in the decoder.
-         *
-         * So the monitor that WON the internal-RAM lottery was the loser. The
-         * s_shared_fft_work note above records the opposite case (a PSRAM
-         * spill costing 10x) and that is still true of the FFT work area; it
-         * does not generalise to every buffer, and this is the counter-example.
-         *
-         * ⚠ PSRAM, not "L2 DRAM explicitly". L2 might be faster still, but
-         * this board runs at ~30 KB internal free (#65, the .bss audit) and
-         * 873 ms of a 15 s slot needs no help. Same decision the FFT work
-         * area's own comment already argues. Measure before reconsidering.
-         *
-         * ⭐ It also GIVES BACK 15 KB of internal RAM per monitor. Faster and
-         * cheaper in the scarce pool, which is why there is no trade here. */
-        {
-            monitor_t *m = s_mon_pool[i];
-            float *lf = heap_caps_malloc((size_t)m->nfft * sizeof(float),
-                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (lf) {
-                memcpy(lf, m->last_frame, (size_t)m->nfft * sizeof(float));
-                heap_caps_free(m->last_frame);
-                m->last_frame = lf;
-            }
-            float *w = heap_caps_malloc((size_t)m->nfft * sizeof(float),
-                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (w) {
-                memcpy(w, m->window, (size_t)m->nfft * sizeof(float));
-                heap_caps_free(m->window);
-                m->window = w;
-            }
-        }
+         * 0x5010c0ac is the 32 KB LP/RTC SRAM (SOC_RTC_DRAM_LOW), which the
+         * generic heap calls internal but is far slower from the HP core than
+         * cached PSRAM; monitor_process() memmoves last_frame twice per block.
+         * The FFT work area is the opposite case and stays internal (below). */
     }
 
     // Build ONE shared kiss-FFT config in internal SRAM and repoint every
@@ -1278,14 +1209,17 @@ static bool build_monitor_pool(ftx_protocol_t proto)
      * most of what the 2026-10-09 .bss audit recovered, to speed up an FFT that
      * already meets its deadline with 72% of the budget unused. Measure the
      * decode time before ever reconsidering - see project_internal_ram_bss_audit. */
-    size_t int_lblk = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (int_lblk >= fft_work_size) {
-        s_shared_fft_work = heap_caps_malloc(fft_work_size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
-    s_shared_fft_internal = (s_shared_fft_work != NULL);
-    if (!s_shared_fft_work) {
-        s_shared_fft_work = heap_caps_malloc(fft_work_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    }
+    /* ⛔⛔ AND NOW NOT EVEN TRIED (2026-12-01). The one time the internal
+     * attempt SUCCEEDS is the worst time for it: FT8 starting early in boot
+     * (simulation mode does not wait for the QMX, so the pool builds at ~9.6 s,
+     * before dsp_init, WiFi and httpd have allocated). Measured on bench1:
+     * "shared FFT scratch: 38676 B in INTERNAL" at 9.6 s, internal free 16.5 KB
+     * at app_main exit, 3.7 KB at httpd start, then an mdns load fault - a
+     * crash loop. The steady state was already PSRAM on ~110 boots, so this
+     * makes every boot what nearly every boot already was. */
+    size_t int_lblk = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);  /* log only */
+    s_shared_fft_work = heap_caps_malloc(fft_work_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_shared_fft_internal = false;
     if (!s_shared_fft_work) {
         ESP_LOGE(TAG, "shared FFT scratch alloc (%u B) failed", (unsigned)fft_work_size);
         return false;
@@ -1507,31 +1441,17 @@ static bool build_alt_monitor(int ai, ftx_protocol_t proto, int primary_samples)
         return false;
     }
 
-    /* ⛔ EVERYTHING monitor_init() MALLOC'D GOES TO PSRAM. Each of these is
-     * under the 16 KB PSRAM-spill threshold at Fast's nfft of 2400, so
-     * left alone they all land in scarce INTERNAL RAM - about 50 KB of it,
-     * on a board that runs at ~30 KB free (#65, and the .bss audit). The
-     * primary pool relocates its window for exactly this reason and shares
-     * the rest; the alternate can share nothing, so it moves all of them.
+    /* The STFT buffers (window, last_frame, timedata, freqdata) come from
+     * PSRAM already - monitor_init() allocates them there (monitor.c,
+     * stft_alloc). Only the FFT work area is moved here: at Fast's nfft of
+     * 2400 it is under the 16 KB PSRAM-spill threshold, so malloc() put it in
+     * scarce internal RAM, and this monitor cannot share the pool's.
      *
      * ⚠ fft_work is REBUILT, not copied: kiss_fftr_alloc() constructs the
      * cfg inside the buffer it is given, and a memcpy of that buffer to a new
      * address is not something kiss_fft promises to survive. */
     {
         monitor_t *m = s_alt_pool[ai];
-        struct { void **p; size_t sz; } mv[] = {
-            { (void **)&m->window,    (size_t)m->nfft * sizeof(float) },
-            { (void **)&m->last_frame,(size_t)m->nfft * sizeof(float) },
-            { (void **)&m->timedata,  (size_t)m->nfft * sizeof(kiss_fft_scalar) },
-            { (void **)&m->freqdata,  ((size_t)m->nfft / 2 + 1) * sizeof(kiss_fft_cpx) },
-        };
-        for (size_t i = 0; i < sizeof(mv) / sizeof(mv[0]); i++) {
-            void *n = heap_caps_malloc(mv[i].sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (!n) continue;           /* leave it where it is - correct, just internal */
-            memcpy(n, *mv[i].p, mv[i].sz);
-            free(*mv[i].p);
-            *mv[i].p = n;
-        }
         size_t ws = 0;
         kiss_fftr_alloc(m->nfft, 0, NULL, &ws);
         void *w = heap_caps_malloc(ws, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -2068,9 +1988,9 @@ static void wait_for_cat_ready(void)
     int64_t t0 = esp_timer_get_time();
     int64_t last_update = t0;
     while (!cat_is_ready()) {
-        qmx_settings_t s;
-        settings_load_all(&s);
-        if (s.sim_mode_en) {
+        SETTINGS_ON_HEAP(s);
+        settings_load_all(s);
+        if (s->sim_mode_en) {
             ESP_LOGI(TAG, "sim mode ON - not waiting for QMX (no radio needed)");
             return;
         }
@@ -2493,9 +2413,9 @@ static void decode_candidate_range(monitor_t *mon, const decode_ctx_t *dc,
     // already applies to spot reporting - this closes the matching gap on
     // the RX/display side. Loaded once per call (both decode-task cores),
     // not per candidate - settings_load_all() is a cheap RAM-cached read.
-    qmx_settings_t sim_qs;
-    settings_load_all(&sim_qs);
-    bool sim_suppresses_real = sim_qs.sim_mode_en;
+    SETTINGS_ON_HEAP(sim_qs);
+    settings_load_all(sim_qs);
+    bool sim_suppresses_real = sim_qs->sim_mode_en;
     /* ⭐⭐ WORK-STEALING, NOT AN EVEN SPLIT - the even split was costing 8x.
      *
      * This used to be `for (i = start; i < n_cand; i += step)`: core 1 took the
@@ -3117,9 +3037,9 @@ static void wsx_result_reset(decode_result_t *out)
 
 static void wsx_params_now(wsx_params_t *p, bool *sim_mode, int64_t slot_sec)
 {
-    qmx_settings_t qs;
-    settings_load_all(&qs);
-    *sim_mode = qs.sim_mode_en;
+    SETTINGS_ON_HEAP(qs);
+    settings_load_all(qs);
+    *sim_mode = qs->sim_mode_en;
     wsx_default_params(p);
     /* WSJT-X's AP passes use the operator's own call; no call = no MyCall AP,
      * exactly as ft8apset does with a blank mycall. */
@@ -3207,6 +3127,34 @@ static void wsx_pcm_fill(const float *src, int from, int to)
     }
 }
 
+/* ⛔ THE EARLY CALL RUNS ON THE CAPTURE LOOP, SO IT MUST FIT (Randy N4OPI,
+ * 2026-12-03). In his logs, on a busy 20 m, it took p50 4.8 s, p90 7.8 s, max
+ * 19.8 s (29 decodes p50). Started at 11.8 s, anything over ~3 s holds the
+ * loop past the next boundary: the capture starts late and the TX check
+ * runs late. Past 5 s its decodes arrive after the 2.26 s reply window
+ * anyway (11.8 + 5.0 = 16.8 s = +1.8 s), so it gains nothing over the full
+ * decode, which runs on the decode task and does not block this loop.
+ * So: after an early call over budget, skip it, and try it again every 8th
+ * slot so a quieter band gets it back. */
+#define WSX_EARLY_BUDGET_MS      5000
+#define WSX_EARLY_REPROBE_SLOTS     8
+static int s_wsx_early_last_ms = 0;
+static int s_wsx_early_skipped = 0;
+
+static bool wsx_early_affordable(void)
+{
+    if (s_wsx_early_last_ms <= WSX_EARLY_BUDGET_MS) return true;
+    if (++s_wsx_early_skipped >= WSX_EARLY_REPROBE_SLOTS) {
+        s_wsx_early_skipped = 0;
+        return true;                           /* re-measure */
+    }
+    if (s_wsx_early_skipped == 1)
+        ESP_LOGW(TAG, "wsjtx early call skipped: the last one took %d ms (budget %d) - "
+                      "full decode only, re-trying in %d slots",
+                 s_wsx_early_last_ms, WSX_EARLY_BUDGET_MS, WSX_EARLY_REPROBE_SLOTS - 1);
+    return false;
+}
+
 static void wsx_early_call(const float *cap, int64_t slot_sec)
 {
     s_wsx_early_slot = -1;
@@ -3225,8 +3173,9 @@ static void wsx_early_call(const float *cap, int64_t slot_sec)
     int64_t t0 = esp_timer_get_time();
     wsx_decode_early(s_wsx_pcm, &p, wsx_on_decode, &k);
     s_wsx_early_slot = slot_sec;
+    s_wsx_early_last_ms = (int)((esp_timer_get_time() - t0) / 1000);
     ESP_LOGI(TAG, "wsjtx early call (41): %d decode(s), %d ms", s_wsx_early.n_decoded,
-             (int)((esp_timer_get_time() - t0) / 1000));
+             s_wsx_early_last_ms);
 }
 
 static void wsx_run_slot(const decode_ctx_t *dc, int64_t slot_sec, decode_result_t *out)
@@ -3375,9 +3324,9 @@ static void wsx_piece_pass(int64_t job_slot_sec)
     int n_seen = 0;
     for (int k = 0; k < pl->n_base; k++) ft8_encode(pl->base[k], seen[n_seen++]);
 
-    qmx_settings_t qs;
-    settings_load_all(&qs);
-    const bool sim_mode = qs.sim_mode_en;
+    SETTINGS_ON_HEAP(qs);
+    settings_load_all(qs);
+    const bool sim_mode = qs->sim_mode_en;
 
     /* Slot peak -> int16 full scale, in place: exactly how slotcap_take()
      * writes the corpus, the input on which the port was proved identical to
@@ -3406,6 +3355,8 @@ static void wsx_piece_pass(int64_t job_slot_sec)
      * It is cheaper per candidate, so more candidates fit the budget, and it
      * accepts fewer false decodes. wsx_piece_end() puts it back to 2. */
     wsx_piece_set_ndeep(1);
+    /* The same table as the base pass, or a hashed call reads "<...>". */
+    wsx_piece_set_hash(ft8_hash_if());
     int64_t t_setup = esp_timer_get_time();
     int tried = 0, n_new = 0, n_dup = 0;
     const char *stop = "done";
@@ -3436,9 +3387,11 @@ static void wsx_piece_pass(int64_t job_slot_sec)
         const int at_ms = (int)((int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000 - pl->slot_sec * 1000);
         ESP_LOGI(TAG, "decoded: '%s' (wsjtx piece freq=%dHz snr=%d dt=%d at=%d)",
                  text, freq_hz, snr_db, dt_ms, at_ms);
-        /* Shown and spotted only. It never advances the QSO or arms TX: it
-         * lands ~2.5 s after the boundary, past the hold deadline, and the
-         * slot's one advance has already run on the base decodes. */
+        /* Shown and spotted. It never advances the QSO: it lands ~2.5 s
+         * after the boundary, past the hold deadline, and the slot's one
+         * advance has already run on the base decodes. The one exception is
+         * the piece look after this loop (#33): re-call, comeback and an
+         * answer to our CQ. */
         if (!sim_mode) {
             ft8_screen_record_decode(text, 0, snr_db, freq_hz, pl->slot_sec, dt_ms);
             char sp_call[16], sp_grid[8];
@@ -3454,19 +3407,14 @@ static void wsx_piece_pass(int64_t job_slot_sec)
     pl->ready = false;
     s_pc_full = false;                 /* the buffer is free for the next slot */
     if (n_new > 0) {
+        /* #33: a dropped partner's sign-off or an answer to our CQ may be
+         * among these, and the slot's advance has already run without it. Not on a slot heard
+         * before a band hop, for the same reason the advance skips one. */
+        if (!sim_mode && ft8_hop_slot_on_current_band(pl->slot_sec))
+            ft8_qso_piece_look(pl->slot_sec);
         ft8_screen_view_request_refresh();
-        /* ...and move the count on the glass with them. ONLY if the line is
-         * still the one this slot wrote: this runs seconds after decode_slot()
-         * returned, and in that window a TX, a tune or an error may own the
-         * status line. Overwriting that with a decode count would hide
-         * something the operator needs more. */
-        char cur[64];
-        ft8_status_get(cur, sizeof(cur));
-        if (strcmp(cur, s_rx_line) == 0) {
-            s_rx_line_n += n_new;
-            snprintf(s_rx_line, sizeof(s_rx_line), "RX: %d decoded", s_rx_line_n);
-            ft8_status_set("%s", s_rx_line);
-        }
+        if (!sim_mode && s_period_slot == pl->slot_sec && s_period_pending >= 0)
+            s_period_pending += n_new;
     }
     /* One line per slot, zero included: the instrument for the on-air yield. */
     ESP_LOGI(TAG, "slot %d wsjtx pieces: tried %d of %d, +%d new, %d dup, %d ms "
@@ -4257,11 +4205,14 @@ static void decode_slot(worker_ctx_t *wctx, monitor_t *mon,
      * It also skips ft8_status_set(): the status line says what the RX slot
      * did, and overwriting it with an alternate's count would make the glass
      * read 0 on a perfectly good primary slot. */
-    /* Remember what was written, so the piece pass can tell its own line
-     * from a TX or error message that replaced it - see s_rx_line above. */
-    s_rx_line_n = n_shown;
-    snprintf(s_rx_line, sizeof(s_rx_line), "RX: %d decoded", n_shown);
-    ft8_status_set("%s", s_rx_line);
+    if (ft8_op_mode_get() == FT8_OP_MODE_JS8) {
+        ft8_status_set("RX: %d decoded", n_shown);
+    } else {
+        /* The count is on screen by itself - see s_period_pending. */
+        s_period_pending = n_shown;
+        s_period_slot    = slot_sec;
+        ft8_status_set("RX: listening");
+    }
 
     s_cyc_valid = 1;   /* a cycle has decoded - see the flag's comment */
     ESP_LOGI(TAG,
@@ -4690,6 +4641,14 @@ static void ft8_decode_task(void *arg)
          * never waits for this pass. */
         wsx_piece_pass(job.slot_sec);
 #endif
+        /* Every pass is done: publish the period's one count. */
+        if (s_period_pending >= 0) {
+            if (ft8_screen_slot_is_current(s_period_slot)) {   /* not the old band's */
+                ft8_screen_set_last_period(s_period_pending);
+                ft8_screen_view_request_refresh();
+            }
+            s_period_pending = -1;
+        }
     }
 
     // Stop the core-0 worker (blocked on its queue): send a NULL sentinel, then
@@ -4905,9 +4864,9 @@ static void ft8_task(void *arg)
     // decodes as "<...> THEIRCALL" and is never recognised as addressed to us.
     ft8_hash_init();
     {
-        qmx_settings_t id_cfg;
-        settings_load_all(&id_cfg);
-        if (id_cfg.my_callsign[0]) ft8_hash_seed(id_cfg.my_callsign);
+        SETTINGS_ON_HEAP(id_cfg);
+        settings_load_all(id_cfg);
+        if (id_cfg->my_callsign[0]) ft8_hash_seed(id_cfg->my_callsign);
     }
 
     // Fresh gate state for this ft8_task instance (the counters are static and
@@ -5073,6 +5032,21 @@ static void ft8_task(void *arg)
             if (bgate.qso_busy) bgate.tx_would_run = ft8_tx_slot_would_run(boundary_ms);
         }
         bool hold_for_fresh = ft8_gate_should_hold(&bgate);
+        /* ⛔ A HOLD IS ONLY RELEASED FROM INSIDE THE CAPTURE (Randy N4OPI,
+         * 2026-12-03). The late-fire poll that fires a held request runs in
+         * the RX capture below. When every monitor is still decoding, or a
+         * sub-mode rebuild is draining the pool, that capture is skipped with
+         * `continue` - and the held request was dropped with no line saying
+         * so. With decodes at 22-35 s on a 15 s slot this happened on every
+         * TX slot: the report stayed ARMED for six cycles and never keyed.
+         * A decode that is a whole slot behind cannot land inside the hold
+         * deadline anyway, so fire at the boundary: it is what the deadline
+         * backstop would have sent. */
+        if (hold_for_fresh && (s_pool_quiesce || find_free_buffer() < 0)) {
+            hold_for_fresh = false;
+            ESP_LOGW(TAG, "slot %d: TX due, decoder a whole slot behind - not holding, "
+                          "nothing could release the hold", slot_idx);
+        }
         if (hold_for_fresh)
             ESP_LOGI(TAG, "slot %d: TX due but previous slot still decoding - holding for fresh reply",
                      slot_idx);
@@ -5083,9 +5057,32 @@ static void ft8_task(void *arg)
         // rest of its slot back, and we fall through to the normal RX capture
         // below rather than sitting idle until the next boundary (#136).
         bool slot_used_by_tx = false;
+        /* ⛔ NEVER KEY A BURST THAT CANNOT FIT ITS SLOT (Randy N4OPI, 2026-12-03).
+         * This loop can reach a boundary seconds after it passed: in his logs
+         * the inline early decode took up to 19.8 s (busy 20 m, 39 decodes),
+         * and wait_for_slot_boundary_ms() then hands back a boundary that is
+         * already in the past. Nothing here checked how late that was, so
+         * bursts keyed at up to +11.1 s, ran 12.6 s into the partner's slot,
+         * and no exchange completed - "late to start and late to stop". The
+         * late-fire path below always had this limit; this one did not. A
+         * request left ARMED goes out on its next slot, as after any miss. */
+        bool boundary_too_late = false;
+        {
+            struct timeval tv_l;
+            gettimeofday(&tv_l, NULL);
+            int64_t late_ms = (int64_t)tv_l.tv_sec * 1000 + tv_l.tv_usec / 1000 - boundary_ms;
+            if (late_ms > ft8_gate_reply_window_ms(sproto)) {
+                boundary_too_late = true;
+                if (ft8_tx_slot_would_run(boundary_ms))
+                    ESP_LOGW(TAG, "slot %d: reached the boundary +%lld ms late (limit %d ms) - "
+                                  "not keying this slot, the burst would overrun it",
+                             slot_idx, (long long)late_ms, ft8_gate_reply_window_ms(sproto));
+            }
+        }
         /* The second mark. Only printed when a burst is actually about to go
          * out, so it costs nothing on an RX slot and cannot swamp the link. */
-        if (!hold_for_fresh && ft8_tx_should_run_this_slot(boundary_ms, &txreq)) {
+        if (!hold_for_fresh && !boundary_too_late &&
+            ft8_tx_should_run_this_slot(boundary_ms, &txreq)) {
             {
                 struct timeval tv_c;
                 gettimeofday(&tv_c, NULL);
@@ -5232,11 +5229,11 @@ static void ft8_task(void *arg)
             // that its tail lands past that point (our ~560 ms RX latency eats
             // into the margin) can be clipped and miss decoding. Operator-
             // toggleable so it can be turned off if a given band's yield suffers.
-            qmx_settings_t cut_cfg;
-            settings_load_all(&cut_cfg);
+            SETTINGS_ON_HEAP(cut_cfg);
+            settings_load_all(cut_cfg);
             bool want_early_cut = ft8_qso_is_busy(NULL, 0) ||
                                   (ft8_tx_get_status(NULL, 0, NULL) == FT8_TX_ARMED) ||
-                                  cut_cfg.ft8_early_decode ||
+                                  cut_cfg->ft8_early_decode ||
                                   /* A band hop at the end of this slot needs
                                    * the gap the early cut makes: the burst
                                    * ends at 12.64 s, so nothing is lost. */
@@ -5317,7 +5314,8 @@ static void ft8_task(void *arg)
                     if (!wsx_early_done && avail >= WSX_EARLY_SAMPLES &&
                         sproto == FTX_PROTOCOL_FT8 && proto_for_mode() == FTX_PROTOCOL_FT8) {
                         wsx_early_done = true;
-                        wsx_early_call(s_cap_scratch, slot_sec);
+                        if (wsx_early_affordable())
+                            wsx_early_call(s_cap_scratch, slot_sec);
                     }
 #endif
                     if (avail >= cap_target) break;             // slot in (or early-decode cut)
@@ -5350,12 +5348,17 @@ static void ft8_task(void *arg)
                      * peeks above, ft8_tx_should_run_this_slot() fills
                      * late_txreq and is the commit path, so it must stay behind
                      * the short circuit and must not be called speculatively. */
+                    /* ⛔ into_slot_ms counts from t0, the CAPTURE start, which
+                     * is start_off_ms after the boundary. The window is a
+                     * limit on the SLOT, so the gate gets the sum. With t0
+                     * alone it passed a reply at "+2050 ms" that keyed at
+                     * +9614 ms into the slot (Randy, 2026-12-03). */
                     ft8_gate_late_t lgate = {
                         .protocol      = sproto,
                         .held          = hold_for_fresh,
                         .decode_landed = decode_landed,
                         .tx_should_run = true,
-                        .into_slot_ms  = into_slot_ms,
+                        .into_slot_ms  = into_slot_ms + (start_off_ms > 0 ? start_off_ms : 0),
                     };
                     if (ft8_gate_should_late_fire(&lgate) &&
                         ft8_tx_should_run_this_slot(boundary_ms, &late_txreq)) {
@@ -5542,9 +5545,9 @@ static void ft8_task(void *arg)
                 }
             } else {
                 s_buf_busy[bi] = false;   // capture failed: release the monitor
-                qmx_settings_t sim_chk;
-                settings_load_all(&sim_chk);
-                if (sim_chk.sim_mode_en) {
+                SETTINGS_ON_HEAP(sim_chk);
+                settings_load_all(sim_chk);
+                if (sim_chk->sim_mode_en) {
                     // Sim mode with no QMX audio: capture timing out is the
                     // NORMAL case, not an error. The phantom stations inject
                     // decodes directly (ft8_sim.c -> ft8_screen_record_decode),
@@ -5563,10 +5566,10 @@ static void ft8_task(void *arg)
                     // or the advance would scan before the reply exists. With
                     // it ON both the injection and this advance run before /
                     // at the boundary (the whole point of the toggle).
-                    if (!sim_chk.ft8_early_decode) vTaskDelay(pdMS_TO_TICKS(3500));
+                    if (!sim_chk->ft8_early_decode) vTaskDelay(pdMS_TO_TICKS(3500));
                     ESP_LOGI(TAG, "slot %d UTC %lld: no audio (sim) - running QSO advance%s",
                              slot_idx, (long long)slot_sec,
-                             sim_chk.ft8_early_decode ? "" : " (late, early-decode OFF)");
+                             sim_chk->ft8_early_decode ? "" : " (late, early-decode OFF)");
                     if (ft8_hop_slot_on_current_band(slot_sec))   /* see decode_slot() */
                         ft8_qso_advance(slot_sec);
                     // Robot auto-answer must tick here too - it normally runs
@@ -5956,8 +5959,13 @@ bool ft8_synth_and_decode_at(const ftx_message_t *msg, float tone_hz,
         ftx_message_t dec_msg;
         ftx_decode_status_t st;
         if (!ftx_decode_candidate(&mon->wf, &cands[i], FT8_LDPC_MAX_ITERS, &dec_msg, &st)) continue;
-        ftx_message_offsets_t off;
-        if (ftx_message_decode(&dec_msg, ft8_hash_if(), out_text, &off) != FTX_MESSAGE_RC_OK) continue;
+        /* The live receive path's unpack rules (ft8_wsjtx.c), not ft8_lib's
+         * alone: ftx_message_decode() has no Fox/Hound compound unpacker, so
+         * the phantom Fox's "c1 RR73; c2 <fox> rpt" failed here (bench1,
+         * 2026-12-01, "synth/decode failed for 'JA3ABC' 'K0FOX' '-12'"). */
+        char unpacked[64];
+        if (!wsx_unpack_payload(dec_msg.payload, ft8_hash_if(), unpacked)) continue;
+        snprintf(out_text, out_len, "%s", unpacked);
 
         if (out_score) *out_score = cands[i].score;
         if (out_snr_db) {

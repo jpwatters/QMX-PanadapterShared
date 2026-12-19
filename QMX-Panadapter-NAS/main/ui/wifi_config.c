@@ -2,6 +2,7 @@
 // On Save: persists to NVS via panadapter_wifi_reconnect() and triggers a
 // disconnect/reconnect cycle. On Cancel: closes without changes.
 
+#include "esp_attr.h"   // EXT_RAM_BSS_ATTR
 #include "wifi_config.h"
 #include "ui_theme.h"
 #include "wifi.h"
@@ -80,7 +81,7 @@ static void save_btn_cb(lv_event_t *e)
              ssid, (int)strlen(pass), s_wifi_on ? "on" : "off");
     // The on/off icon in this modal is the authority on whether WiFi should be
     // up. If it's ON, save + connect. If it's OFF, only persist the credentials
-    // (the icon's live toggle already put the radio in the off state) — otherwise
+    // (the icon's live toggle already put the radio in the off state) â€” otherwise
     // Save would force WiFi back on right after the user turned it off.
     if (s_wifi_on) {
         panadapter_wifi_reconnect(ssid, pass);
@@ -110,7 +111,7 @@ static void eye_btn_cb(lv_event_t *e)
 // drawer checkbox wrote, but now via panadapter_wifi_set_enabled(), which
 // both persists the boot preference AND applies the change LIVE (turning the
 // radio on connects immediately; turning it off stops it and suppresses
-// auto-reconnect) — the old drawer checkbox was boot-time-only, which made
+// auto-reconnect) â€” the old drawer checkbox was boot-time-only, which made
 // toggling it back on appear to do nothing until a reboot.
 static void wifi_toggle_btn_cb(lv_event_t *e)
 {
@@ -153,7 +154,7 @@ static void keyboard_event_cb(lv_event_t *e)
 // picking one fills the SSID field with the exact-case beacon name (so the
 // case-sensitivity trap can't bite). Manual entry still works.
 // The picker is one bordered "window" (s_scan_panel) holding a title, the
-// scrollable AP list, and a red Cancel — so it reads as a single dialog. Panel
+// scrollable AP list, and a red Cancel â€” so it reads as a single dialog. Panel
 // is content-sized (flex column) and stays centred.
 static lv_obj_t *s_scan_panel  = NULL;
 static lv_obj_t *s_scan_title  = NULL;
@@ -161,7 +162,7 @@ static lv_obj_t *s_scan_list   = NULL;   // scrollable AP list inside the panel
 static lv_obj_t *s_scan_cancel = NULL;
 static lv_timer_t *s_scan_timer = NULL;        // polls for scan results
 static lv_timer_t *s_scan_close_timer = NULL;  // one-shot close after a pick
-static wifi_scan_ap_t s_aps[24];
+static EXT_RAM_BSS_ATTR wifi_scan_ap_t s_aps[24];
 static int s_aps_n = 0;
 
 static void scan_list_hide(void)
@@ -367,7 +368,7 @@ static void modal_build(void)
     lv_obj_add_event_cb(s_ta_pass, ta_focused_cb, LV_EVENT_FOCUSED, NULL);
     lv_obj_add_event_cb(s_ta_pass, ta_focused_cb, LV_EVENT_CLICKED, NULL);  /* see ui_osk_show() */
 
-    // Password show/hide eye-icon button — directly under the Scan button,
+    // Password show/hide eye-icon button â€” directly under the Scan button,
     // mirroring the SSID+Scan row above (the password field is shortened to
     // 640 to make room, same as the SSID field).
     s_eye_btn = lv_btn_create(s_panel);
@@ -544,7 +545,7 @@ void wifi_config_modal_init(void)
  *      the next boot regardless of what is typed here - so say so, rather than
  *      letting the operator discover it by rebooting.
  *
- * ⚠ THE NARROW ACCESSOR, never settings_load_all(): this runs on taskLVGL,
+ * âš  THE NARROW ACCESSOR, never settings_load_all(): this runs on taskLVGL,
  * which has ~8 KB of stack, and the full settings struct is kilobytes - the
  * mistake that boot-looped the device in #307. (wifi_config_modal_show() does
  * call settings_load_all(); that is pre-existing and out of scope here, but do
@@ -600,10 +601,10 @@ void wifi_config_modal_show(void)
     // with an empty string every time the modal is opened and saved (this
     // was the "WiFi forgets my password / reason=210 can't join" bug). To
     // set an open network, clear the field explicitly.
-    qmx_settings_t s;
-    settings_load_all(&s);
-    lv_textarea_set_text(s_ta_ssid, s.wifi_ssid);
-    lv_textarea_set_text(s_ta_pass, s.wifi_pass);
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
+    lv_textarea_set_text(s_ta_ssid, s->wifi_ssid);
+    lv_textarea_set_text(s_ta_pass, s->wifi_pass);
     lv_textarea_set_password_mode(s_ta_pass, true);
     s_pass_shown = false;
     if (s_eye_lbl) lv_label_set_text(s_eye_lbl, LV_SYMBOL_EYE_CLOSE);
@@ -611,7 +612,7 @@ void wifi_config_modal_show(void)
     // Sync the WiFi on/off icon from the persisted setting every time the
     // modal opens (there's no other UI surface for it now that the drawer
     // checkbox is gone).
-    s_wifi_on = s.wifi_enabled;
+    s_wifi_on = s->wifi_enabled;
     if (s_wifi_slash) {
         if (s_wifi_on) lv_obj_add_flag(s_wifi_slash, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_clear_flag(s_wifi_slash, LV_OBJ_FLAG_HIDDEN);
@@ -625,5 +626,5 @@ void wifi_config_modal_show(void)
     lv_obj_clear_flag(s_modal, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_modal);
     s_modal_open = true;
-    ESP_LOGI(TAG, "Modal shown (current SSID='%s')", s.wifi_ssid);
+    ESP_LOGI(TAG, "Modal shown (current SSID='%s')", s->wifi_ssid);
 }

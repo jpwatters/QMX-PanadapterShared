@@ -39,6 +39,7 @@
 #define WSPR_RX_TX_IMMINENT_S  10
 #include "cat/cat.h"   /* #290 PA-voltage guard */
 #include "wspr_spots.h"
+#include "net/pskreporter.h"
 #include "adif/adif_log.h"   /* adif_log_band_for_freq() - which band Calibrate Power's table is keyed on */
 
 /* main/ui/power_cal_modal.h also pulls in lvgl.h for its UI declarations,
@@ -824,6 +825,11 @@ static SemaphoreHandle_t s_wf_mtx;
 static volatile bool s_run;
 static TaskHandle_t  s_task;
 static TaskHandle_t  s_tx_sched_task;   /* arms the burst on the UTC grid */
+/* The cycle index (ms / WSPR_CYCLE_MS) the TX schedule task has finished
+ * deciding - armed, held or not a TX cycle. The slot loop waits for it before
+ * it reads the TX state; see the stand-down there. 32 bits so the write is one
+ * store: the index is ~1.5e7 and fits. */
+static volatile int32_t s_sched_decided_cyc = -1;
 /* ONE BUFFER PER WRITER. Capture and decode are separate tasks now and both
  * report progress; sharing a single static would tear the string. Composed on
  * read instead, which also makes the parallelism visible - "cap 45/120 | dec
@@ -916,8 +922,8 @@ bool wspr_rx_running(void)       { return s_run; }
 static uint32_t s_cycle_dial_hz;
 static uint32_t wspr_rx_cycle_dial_hz(void)
 {
-    qmx_settings_t cs; settings_load_all(&cs);
-    return cs.wspr_dial_hz;
+    SETTINGS_ON_HEAP(cs); settings_load_all(cs);
+    return cs->wspr_dial_hz;
 }
 
 static void file_spot(const wspr_decode_result_t *r, int64_t cycle_utc,
@@ -942,10 +948,10 @@ static void file_spot(const wspr_decode_result_t *r, int64_t cycle_utc,
     const char *cty = dxcc_lookup_alpha3(r->callsign);
     if (cty) snprintf(sp.cty, sizeof(sp.cty), "%s", cty);
 
-    qmx_settings_t qs;
-    settings_load_all(&qs);
+    SETTINGS_ON_HEAP(qs);
+    settings_load_all(qs);
     double mlat, mlon, tlat, tlon;
-    if (qs.my_grid[0] && maidenhead_to_latlon(qs.my_grid, &mlat, &mlon)) {
+    if (qs->my_grid[0] && maidenhead_to_latlon(qs->my_grid, &mlat, &mlon)) {
         if (maidenhead_to_latlon(sp.grid, &tlat, &tlon)) {
             sp.km          = (int32_t)haversine_km(mlat, mlon, tlat, tlon);
             sp.bearing_deg = (int16_t)bearing_deg(mlat, mlon, tlat, tlon);
@@ -962,7 +968,26 @@ static void file_spot(const wspr_decode_result_t *r, int64_t cycle_utc,
         }
     }
     sp.dial_hz = s_cycle_dial_hz;   /* the band it was HEARD on - see wspr_dec_job_t */
+    /* Phantoms must never reach wsprnet. Marked "sent" at the source, because
+     * the uploader runs a minute later and the simulation may be off by then.
+     * The call is checked too: a window captured in simulation can be decoded
+     * after it was switched off. */
+    if (qs->sim_mode_en || wspr_sim_is_phantom(sp.call)) sp.sent = 1;
     wspr_spots_add(&sp);
+
+    /* PSK Reporter, as WSJT-X does for WSPR. Until 2026-12-13 only FT8/FT4
+     * decodes reached it, so a WSPR-only station showed on WSPRnet and never
+     * on the PSK Reporter map (Mark N8MH, Test 31). Same rules as the WSPRnet
+     * upload: nothing unmeasured is published, and the frequency is the
+     * transmitter's (the dial the spot was HEARD on + audio centre), not
+     * whatever the hopper has tuned since. pskreporter_spot() applies the
+     * on/off setting, the test-mode block and the callsign check. */
+    if (sp.dial_hz != 0 && snr_db != WSPR_SNR_UNKNOWN &&
+        strcasecmp(sp.call, qs->my_callsign) != 0) {
+        const uint32_t tx_hz = sp.dial_hz +
+            (uint32_t)lround((double)sp.freq_hz + 1.5 * 12000.0 / 8192.0);
+        pskreporter_spot(sp.call, sp.grid, tx_hz, snr_db, "WSPR", cycle_utc);
+    }
 }
 
 static int64_t now_ms(void)
@@ -1464,9 +1489,9 @@ int wspr_rx_request_dump(int cycles)
 
 int wspr_rx_dump_pending(void)
 {
-    qmx_settings_t st;
-    settings_load_all(&st);
-    return st.wspr_dump_cycles;
+    SETTINGS_ON_HEAP(st);
+    settings_load_all(st);
+    return st->wspr_dump_cycles;
 }
 
 /* Write one captured window as a 12 kHz mono 16-bit WAV under
@@ -2129,7 +2154,7 @@ static bool wspr_pa_guard_ready(const qmx_settings_t *ws)
 static void wspr_tx_sched_task(void *arg)
 {
     (void)arg;
-    qmx_settings_t ws;
+    SETTINGS_ON_HEAP(ws);
     bool    prepped    = false;
     int64_t done_cycle = -1;
 
@@ -2141,8 +2166,8 @@ static void wspr_tx_sched_task(void *arg)
         /* Prepare while idle, which is what the hoist wanted and could not have
          * here: this task really is doing nothing until the boundary. */
         if (!prepped && (WSPR_CYCLE_MS - into) <= WSPR_PREP_LEAD_MS) {
-            settings_load_all(&ws);
-            wspr_pa_guard_update(&ws);
+            settings_load_all(ws);
+            wspr_pa_guard_update(ws);
             prepped = true;
         }
 
@@ -2151,8 +2176,8 @@ static void wspr_tx_sched_task(void *arg)
             /* First pass after start-up, or a cycle whose prep window was
              * missed: read now rather than arm on a stale struct. */
             if (!prepped) {
-                settings_load_all(&ws);
-                wspr_pa_guard_update(&ws);
+                settings_load_all(ws);
+                wspr_pa_guard_update(ws);
             }
             prepped = false;
 
@@ -2182,9 +2207,9 @@ static void wspr_tx_sched_task(void *arg)
              * the following one - whether this cycle transmitted or not, so a held
              * or refused burst moves the countdown on rather than leaving it at
              * zero promising something that is not coming. */
-            const uint8_t sched_tx = ws.wspr_tx_cycles;
-            const uint8_t sched_rx = ws.wspr_rx_cycles ? ws.wspr_rx_cycles : 1;
-            const bool tx_possible = ws.wspr_tx_en && sched_tx > 0;
+            const uint8_t sched_tx = ws->wspr_tx_cycles;
+            const uint8_t sched_rx = ws->wspr_rx_cycles ? ws->wspr_rx_cycles : 1;
+            const bool tx_possible = ws->wspr_tx_en && sched_tx > 0;
             /* ⛔ THE RE-ANCHOR BRANCH THAT USED TO LIVE HERE IS GONE, AND THAT IS
              * THE FIX. It re-based the schedule on the CURRENT cycle whenever the
              * previous one had been overtaken - a stalled cycle, a clock step, a
@@ -2253,7 +2278,7 @@ static void wspr_tx_sched_task(void *arg)
              * request-early-judge-later shape the PA voltage read uses. */
             if (tx_possible) cat_request_split_read();
 
-            if (tx_this_cycle && !wspr_pa_guard_ready(&ws)) {
+            if (tx_this_cycle && !wspr_pa_guard_ready(ws)) {
                 /* Loud, and only while it is actually holding something up. */
                 /* -1 means "not answered yet", and printing that as tenths gave
                  * "0.-1 V" on the very first run of this line. Say which it is. */
@@ -2330,14 +2355,14 @@ static void wspr_tx_sched_task(void *arg)
                                   "frequency. Clear split on the radio (VFO A only) - "
                                   "the Tab5 cannot do it over CAT.");
                     set_status("TX held - radio is in SPLIT, clear VFO B");
-                } else if (!ws.my_callsign[0] || !ws.my_grid[0]) {
+                } else if (!ws->my_callsign[0] || !ws->my_grid[0]) {
                     ESP_LOGW(TAG, "TX skipped: callsign/grid not set");
                 /* ⭐ A NEW TONE FOR EVERY BURST - see WSPR_TX_RANDOM_SPAN_HZ. This
                  * passed WSPR_TX_DEFAULT_FREQ_HZ unconditionally, so every unit
                  * running this firmware beaconed on the same 6 Hz of a 200 Hz
                  * sub-band and collided with itself worldwide. */
-                } else if (!wspr_tx_build_request(ws.my_callsign, ws.my_grid,
-                                                  ws.wspr_tx_dbm, wspr_tx_pick_tone_hz(),
+                } else if (!wspr_tx_build_request(ws->my_callsign, ws->my_grid,
+                                                  ws->wspr_tx_dbm, wspr_tx_pick_tone_hz(),
                                                   &req, err, sizeof(err))) {
                     ESP_LOGW(TAG, "TX skipped: %s", err);
                 } else if (!wspr_tx_arm(&req, err, sizeof(err))) {
@@ -2361,7 +2386,7 @@ static void wspr_tx_sched_task(void *arg)
                     ESP_LOGW(TAG, "TX armed for THIS cycle at +%lld ms of %d ms "
                                   "allowed: %s %s %d dBm (group %u tx + %u rx = %u min)",
                              (long long)armed_at, WSPR_TX_START_OFFSET_MS,
-                             ws.my_callsign, ws.my_grid, ws.wspr_tx_dbm,
+                             ws->my_callsign, ws->my_grid, ws->wspr_tx_dbm,
                              (unsigned)sched_tx, (unsigned)sched_rx,
                              (unsigned)((sched_tx + sched_rx) * 2u));
                 }
@@ -2372,6 +2397,9 @@ static void wspr_tx_sched_task(void *arg)
                 s_first_tx_forced = false;
             }
             }
+            /* Published LAST, after wspr_tx_arm() has returned, so a reader
+             * that sees this cycle also sees the ARMED state it produced. */
+            s_sched_decided_cyc = (int32_t)cyc;
         }
 
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -2680,13 +2708,39 @@ static void wspr_rx_task(void *arg)
          * the rule it encodes is why that task exists rather than a simpler
          * "arm one cycle ahead". What remains here is the consequence: the
          * receiver stand-down reads the burst that task armed, so it has to
-         * come after it in time - which it does, because this loop does not
-         * reach the boundary until well over a second past it.
+         * come after it in time.
+         *
+         * ⛔ "IT DOES, BECAUSE THIS LOOP ARRIVES WELL OVER A SECOND LATE" WAS
+         * FALSE, and it captured and decoded our own burst for it. After a
+         * capture the loop arrives at +1.4 s, but after a STAND-DOWN it leaves
+         * the wait when the burst ends (~110.6 s) and reaches the next
+         * boundary at +0 ms. That is the 2nd burst of every 2-tx group, which
+         * the schedule task arms at +16..+54 ms - after this loop has read
+         * IDLE and started capturing. The radio's TX loopback was in the
+         * window and decoded at the next boundary. Bryan N0LUF 2026-12-06:
+         * "slot loop arrived at +0 ms", "capturing (armed +8 ms)", "TX armed
+         * for THIS cycle at +50 ms", then "DECODED 'N0LUF' 'DM78' 27 dBm" -
+         * 17 of ~29 such bursts in his log, and a self-spot to wsprnet.
+         *
+         * So the order is now enforced, not assumed: wait until that task has
+         * decided THIS cycle. It decides every cycle the page runs, TX or not,
+         * so this costs nothing on a capture cycle (decided at ~+50 ms, we
+         * arrive at +1.4 s) and at most ~50 ms after a stand-down. The time
+         * limit covers a cycle it missed: past WSPR_TX_START_OFFSET_MS it can
+         * no longer arm for this cycle (it skips instead - see its "TX slot
+         * missed" guard), so the state read after the limit is final.
          *
          * Getting this backwards is invisible in simulation - the sim
-         * synthesizes its window instead of capturing, so nothing clashes -
-         * and live would have spent 120 s capturing our own 110 s
-         * transmission. */
+         * synthesizes its window instead of capturing, so nothing clashes. */
+        while (s_run && s_sched_decided_cyc != (int32_t)last_cycle_idx &&
+               now_ms() / WSPR_CYCLE_MS == last_cycle_idx &&
+               now_ms() % WSPR_CYCLE_MS < WSPR_TX_START_OFFSET_MS + 500) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (s_sched_decided_cyc != (int32_t)last_cycle_idx)
+            ESP_LOGW(TAG, "cycle %lld: TX schedule had not decided this cycle by "
+                          "+%lld ms - reading the TX state anyway",
+                     (long long)cycle_utc, (long long)(now_ms() % WSPR_CYCLE_MS));
         char txtext[64];
 
         /* A burst still running from the previous cycle owns the radio, and so
@@ -2858,8 +2912,20 @@ static void wspr_rx_task(void *arg)
         ESP_LOGI(TAG, "cycle %lld: capturing (armed +%u ms)",
                  (long long)cycle_utc, (unsigned)start_off_ms);
 
+        bool keyed_in_window = false;
         while (s_run) {
             int got = dsp_ft8_capture_progress();
+
+            /* ⛔ A WINDOW THE RADIO TRANSMITTED THROUGH IS NOT DECODED. The
+             * stand-down above is the fix for N0LUF's self-decode; this is the
+             * backstop for any other path to the same state. The IQ stream
+             * carries the radio's own TX, so such a window decodes our own
+             * call and publishes it to wsprnet as a spot. ACTIVE only: ARMED
+             * for a far-off slot is the "receiving this cycle instead" case. */
+            if (wspr_tx_get_status(NULL, 0, NULL) == WSPR_TX_ACTIVE) {
+                keyed_in_window = true;
+                break;
+            }
 
             /* ---- LIVE WATERFALL ----
              * Every row whose samples have landed is drawn now, so the pane
@@ -2892,6 +2958,12 @@ static void wspr_rx_task(void *arg)
         }
         dsp_ft8_capture_finish(2000);
         if (!s_run) break;
+        if (keyed_in_window) {
+            ESP_LOGE(TAG, "cycle %lld: the radio keyed during this capture - window "
+                          "dropped, it holds our own signal", (long long)cycle_utc);
+            set_status("transmitting");
+            continue;   /* the stand-down at the top waits the burst out */
+        }
 
         /* A slot is claimed AFTER the capture, not before: the decoder may well
          * have freed one during those 120 s, and claiming early would drop a
@@ -2984,15 +3056,15 @@ static void wspr_rx_task(void *arg)
          * in-place decode step change the samples and quietly answer a
          * different question than the one being asked. */
         {
-            qmx_settings_t dst;
-            settings_load_all(&dst);
-            if (dst.wspr_dump_cycles > 0 && sd_archive_is_mounted()) {
+            SETTINGS_ON_HEAP(dst);
+            settings_load_all(dst);
+            if (dst->wspr_dump_cycles > 0 && sd_archive_is_mounted()) {
                 dump_window(pcm, CAP_SAMPLES, cycle_utc);
                 /* Decrement only after a write ATTEMPT, so a card that fails
                  * mid-run cannot spin forever on the same cycle - and only
                  * when a card is present, so an armed request survives until
                  * there is somewhere to write it. */
-                settings_set_wspr_dump_cycles((uint8_t)(dst.wspr_dump_cycles - 1));
+                settings_set_wspr_dump_cycles((uint8_t)(dst->wspr_dump_cycles - 1));
             }
         }
 
@@ -3049,9 +3121,9 @@ static void wspr_rx_task(void *arg)
  * asks this rather than reading the setting for itself. */
 bool wspr_feature_enabled(void)
 {
-    qmx_settings_t c;
-    settings_load_all(&c);
-    return c.wspr_en;
+    SETTINGS_ON_HEAP(c);
+    settings_load_all(c);
+    return c->wspr_en;
 }
 
 /* ⭐ A CLEAN CARPET ON EVERY ENTRY TO THE PAGE (operator, 2026-09-11: "when
@@ -3124,9 +3196,9 @@ bool wspr_rx_start(void)
      * Written through settings_set_wspr_tx_en() rather than poked, so the
      * drawer, the web page and the config export all see it. */
     {
-        qmx_settings_t st;
-        settings_load_all(&st);
-        if (st.wspr_tx_en) {
+        SETTINGS_ON_HEAP(st);
+        settings_load_all(st);
+        if (st->wspr_tx_en) {
             settings_set_wspr_tx_en(false);
             ESP_LOGW(TAG, "entering WSPR: transmit was left ON from a previous "
                           "session - defaulting it OFF; enable it deliberately");

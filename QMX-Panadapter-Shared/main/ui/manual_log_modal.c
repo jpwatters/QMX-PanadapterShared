@@ -3,9 +3,10 @@
 // Structurally based on js8_text_modal.c (modal + textareas + the project's
 // on-screen keyboard), extended to three fields.
 //
-// ⭐ THREE FIELDS, AND NOT ONE MORE. Brian KB9WFS asked for exactly this and
-// he is right: "you only need the worked station call and RST. The rest is
-// there already." Date, time, frequency, band, mode, our callsign, our grid
+// ⭐ NOTHING THE DEVICE KNOWS IS ASKED FOR. Brian KB9WFS: "you only need the
+// worked station call and RST. The rest is there already." Name, QTH and
+// Remarks (T181, Gyula HA3HZ) are a second row the operator may leave empty;
+// they never block the Log button. Date, time, frequency, band, mode, our callsign, our grid
 // and the running activation all come from the device at the moment Log is
 // pressed. Anything the Tab5 already knows and asks for anyway is a chance to
 // log it wrong.
@@ -28,8 +29,13 @@
 // body (ui_drag.c). It keeps its place between opens.
 
 #include "manual_log_modal.h"
+#include "feat/psk31_mode.h"
+#include "rtty_log.h"
+#include "ft8_test.h"        // ft8_op_mode_name
+#include "feat/olivia_mode.h"
 #include "activation_modal.h"
 #include "adif/adif_log.h"
+#include "log_free_text.h"
 #include "cat/cat.h"
 #include "net/spots.h"
 #include "storage/settings.h"
@@ -51,6 +57,9 @@ static lv_obj_t *s_panel    = NULL;
 static lv_obj_t *s_ta_call  = NULL;
 static lv_obj_t *s_ta_sent  = NULL;
 static lv_obj_t *s_ta_rcvd  = NULL;
+static lv_obj_t *s_ta_name  = NULL;   /* T181: the three are optional */
+static lv_obj_t *s_ta_qth   = NULL;
+static lv_obj_t *s_ta_rem   = NULL;
 static lv_obj_t *s_hdr_lbl  = NULL;   /* freq / mode / UTC, refreshed on show */
 static lv_obj_t *s_note_lbl = NULL;   /* what was just logged, or why not */
 static lv_obj_t *s_btn_log  = NULL;
@@ -67,14 +76,24 @@ static bool      s_from_pick = false;
  * while typing. A dead CAT link leaves it empty, and the Log button refuses
  * rather than writing a record with no MODE field - an ADIF record without one
  * is rejected by LoTW and is awkward to repair by hand later. */
-static const char *radio_mode(void)
+const char *manual_log_mode(void)
 {
-    /* R030: on the RTTY page the radio is in DiGi (the page puts it there),
-     * and "DiGi" is not an ADIF mode - LoTW rejects the record. The page says
-     * what is being sent, so the log says RTTY. */
-    if (ui_mode_get() == UI_MODE_RTTY) return "RTTY";
+    /* On a page that owns a digital mode, the PAGE names what is being sent:
+     * the radio only says "DiGi", which is not an ADIF mode (LoTW rejects the
+     * record). Elsewhere in DiGi nothing names it, so there is no mode and the
+     * contact is not written with a wrong one. */
+    if (ui_mode_get() == UI_MODE_RTTY) return rtty_log_mode();   /* F06 */
+    if (ui_mode_get() == UI_MODE_FT8)  return ft8_op_mode_name();
     const char *m = cat_get_mode_str();
-    return (m && m[0]) ? m : "";
+    if (!m || !m[0] || strncmp(m, "DiGi", 4) == 0) return "";
+    return m;
+}
+
+const char *manual_log_no_mode_reason(void)
+{
+    const char *m = cat_get_mode_str();
+    return (m && m[0]) ? "DiGi: log from the FT8, RTTY, PSK31 or Olivia page"
+                       : "No CAT - the radio must be connected to log";
 }
 
 /* "599" for CW and RTTY, "59" for anything else. The QMX's mode strings are "CW",
@@ -82,8 +101,8 @@ static const char *radio_mode(void)
  * -strength-tone form. */
 static const char *default_rst(void)
 {
-    const char *m = radio_mode();
-    return (m[0] == 'C' || m[0] == 'c' || m[0] == 'R') ? "599" : "59";   /* CW, RTTY: RST */
+    const char *m = manual_log_mode();
+    return (m[0] == 'C' || m[0] == 'c' || m[0] == 'R' || m[0] == 'P') ? "599" : "59";   /* CW, RTTY: RST */
 }
 
 /* T120 - THE RECEIVED REPORT'S S DIGIT IS MEASURED, THE OTHER TWO ARE NOT.
@@ -117,7 +136,7 @@ static void measured_rst_rcvd(char *buf, size_t len)
     if (units < 1) units = 1;
     if (units > 9) units = 9;
 
-    const char *m = radio_mode();
+    const char *m = manual_log_mode();
     bool cw = (m[0] == 'C' || m[0] == 'c' || m[0] == 'R');   /* RTTY reports RST too */
     /* R stays 5 and T stays 9 - the defaults the operator would have typed. */
     if (cw) snprintf(buf, len, "5%d9", units);
@@ -155,7 +174,7 @@ static void refresh_log_enabled(void)
     if (!s_btn_log || !s_ta_call) return;
     char call[32];
     clean_call(lv_textarea_get_text(s_ta_call), call, sizeof(call));
-    bool ok = call[0] && radio_mode()[0];
+    bool ok = call[0] && manual_log_mode()[0];
     if (ok) lv_obj_clear_state(s_btn_log, LV_STATE_DISABLED);
     else    lv_obj_add_state(s_btn_log, LV_STATE_DISABLED);
 }
@@ -184,7 +203,7 @@ static void header_refresh(void)
 {
     if (!s_hdr_lbl) return;
     uint32_t hz = ui_get_dial_freq_hz();
-    const char *mode = radio_mode();
+    const char *mode = manual_log_mode();
     time_t now = time(NULL);
     struct tm tm;
     gmtime_r(&now, &tm);
@@ -208,33 +227,42 @@ static void log_cb(lv_event_t *e)
     clean_call(lv_textarea_get_text(s_ta_call), call, sizeof(call));
     if (!call[0]) return;
 
-    const char *mode = radio_mode();
+    const char *mode = manual_log_mode();
     if (!mode[0]) {
         /* No CAT means no mode and no frequency worth writing. Refusing is the
          * only honest option: a record with the wrong band is worse in a log
          * than a record that was never made. */
-        note_set("No CAT - the radio must be connected to log", UI_COLOR_DANGER);
+        note_set(manual_log_no_mode_reason(), UI_COLOR_DANGER);
         return;
     }
 
-    qmx_settings_t cfg;
-    settings_load_all(&cfg);
+    SETTINGS_ON_HEAP(cfg);
+    settings_load_all(cfg);
 
     const char *sent = lv_textarea_get_text(s_ta_sent);
     const char *rcvd = lv_textarea_get_text(s_ta_rcvd);
 
+    char om[24];
+    char name[ADIF_NAME_MAX], qth[ADIF_QTH_MAX], rem[ADIF_COMMENT_MAX];
+    log_free_text(name, sizeof name, lv_textarea_get_text(s_ta_name));
+    log_free_text(qth,  sizeof qth,  lv_textarea_get_text(s_ta_qth));
+    log_free_text(rem,  sizeof rem,  lv_textarea_get_text(s_ta_rem));
     adif_qso_t qso = {
         .their_call = call,
-        .my_call    = cfg.my_callsign,
-        .my_grid    = cfg.my_grid,
+        .my_call    = cfg->my_callsign,
+        .my_grid    = cfg->my_grid,
         .their_grid = NULL,
         .freq_hz    = ui_get_dial_freq_hz(),
         .mode       = mode,
+        .submode    = strcmp(mode, "OLIVIA") == 0 ? olivia_mode_submode(om, sizeof om) : NULL,
         /* An emptied field means "no report exchanged", which is a real state
          * in CW contesting and in a quick SSB contact. adif_log_record() omits
          * the field rather than writing an empty one. */
         .rst_sent   = (sent && sent[0]) ? sent : NULL,
         .rst_rcvd   = (rcvd && rcvd[0]) ? rcvd : NULL,
+        .name       = name,
+        .qth        = qth,
+        .comment    = rem,
         .qso_time   = time(NULL),
     };
     /* OUR activation is NOT set here on purpose - adif_log_record() stamps it
@@ -269,6 +297,9 @@ static void log_cb(lv_event_t *e)
      * are the same report every time, and re-typing 599 for each contact is
      * the thing this window exists to avoid. */
     lv_textarea_set_text(s_ta_call, "");
+    lv_textarea_set_text(s_ta_name, "");   /* they belong to the station just logged */
+    lv_textarea_set_text(s_ta_qth, "");
+    lv_textarea_set_text(s_ta_rem, "");
     if (s_from_pick) { spots_clear_pick(); s_from_pick = false; }
     header_refresh();
     refresh_log_enabled();
@@ -287,7 +318,20 @@ static void keyboard_event_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
     if (code == LV_EVENT_READY) {
-        if (!lv_obj_has_state(s_btn_log, LV_STATE_DISABLED)) log_cb(NULL);
+        /* The tick steps through the fields and logs from the last one, so
+         * Name, QTH and Remarks can be typed after the callsign. The Log
+         * button logs from any field. */
+        lv_obj_t *cur  = lv_keyboard_get_textarea(s_keyboard);
+        lv_obj_t *next = cur == s_ta_name ? s_ta_qth
+                       : cur == s_ta_qth  ? s_ta_rem
+                       : cur == s_ta_rem  ? NULL : s_ta_name;
+        if (next) {
+            if (cur) lv_obj_remove_state(cur, LV_STATE_FOCUSED);
+            lv_obj_add_state(next, LV_STATE_FOCUSED);
+            lv_keyboard_set_textarea(s_keyboard, next);
+        } else if (!lv_obj_has_state(s_btn_log, LV_STATE_DISABLED)) {
+            log_cb(NULL);
+        }
     } else if (code == LV_EVENT_CANCEL) {
         modal_close();
     }
@@ -341,8 +385,10 @@ static void modal_build(void)
     s_panel = lv_obj_create(s_modal);
     /* 300, was 340: the buttons sit right under the fields now (operator,
      * 2026-11-16: remove the dead space, centre the buttons). */
-    lv_obj_set_size(s_panel, 900, 300);
-    lv_obj_align(s_panel, LV_ALIGN_TOP_MID, 0, 70);
+    /* T181: 396 high for the second row. Top at 30 so the whole window stays
+     * above the keyboard (720 - 280 = 440). */
+    lv_obj_set_size(s_panel, 900, 396);
+    lv_obj_align(s_panel, LV_ALIGN_TOP_MID, 0, 30);
     lv_obj_set_style_bg_color(s_panel, lv_color_hex(UI_COLOR_SURFACE), 0);
     lv_obj_set_style_bg_opa(s_panel, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(s_panel, 10, 0);
@@ -373,12 +419,15 @@ static void modal_build(void)
     s_ta_sent = field_create("RST sent",  450, 50, 190, 8);
     s_ta_rcvd = field_create("RST rcvd",  670, 50, 190, 8);
     lv_textarea_set_placeholder_text(s_ta_call, "K1ABC");
+    s_ta_name = field_create("Name",    0,   146, 250, ADIF_NAME_MAX - 1);
+    s_ta_qth  = field_create("QTH",     266, 146, 250, ADIF_QTH_MAX - 1);
+    s_ta_rem  = field_create("Remarks", 532, 146, 328, ADIF_COMMENT_MAX - 1);
 
     s_note_lbl = lv_label_create(s_panel);
     lv_label_set_long_mode(s_note_lbl, LV_LABEL_LONG_DOT);
     lv_obj_set_width(s_note_lbl, 820);
     lv_obj_set_style_text_align(s_note_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_note_lbl, LV_ALIGN_TOP_MID, 0, 224);   /* under the buttons */
+    lv_obj_align(s_note_lbl, LV_ALIGN_TOP_MID, 0, 320);   /* under the buttons */
     lv_obj_set_style_text_font(s_note_lbl, &lv_font_montserrat_24, 0);
     lv_label_set_text(s_note_lbl, "");
 
@@ -390,7 +439,7 @@ static void modal_build(void)
     for (int i = 0; i < 2; i++) {
         lv_obj_t *b = lv_button_create(s_panel);
         lv_obj_set_size(b, 180, 64);
-        lv_obj_align(b, LV_ALIGN_TOP_MID, btns[i].dx, 150);   /* right under the fields (end at 138) */
+        lv_obj_align(b, LV_ALIGN_TOP_MID, btns[i].dx, 246);   /* right under the fields (end at 234) */
         lv_obj_set_style_bg_color(b, lv_color_hex(btns[i].col), 0);
         lv_obj_set_style_radius(b, 8, 0);
         lv_obj_set_style_border_width(b, 0, 0);
@@ -473,6 +522,9 @@ static void manual_log_modal_show_impl(void)
         measured_rst_rcvd(rcvd, sizeof(rcvd));
         lv_textarea_set_text(s_ta_rcvd, rcvd);
     }
+    lv_textarea_set_text(s_ta_name, "");
+    lv_textarea_set_text(s_ta_qth, "");
+    lv_textarea_set_text(s_ta_rem, "");
     note_set("", UI_COLOR_TEXT_SECONDARY);
     header_refresh();
     refresh_log_enabled();

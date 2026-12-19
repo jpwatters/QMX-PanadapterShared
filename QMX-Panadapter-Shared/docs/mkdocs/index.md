@@ -2,7 +2,7 @@
 
 A standalone real-time panadapter — spectrum analyser and waterfall — for the [QRP Labs QMX/QMX+](https://www.qrp-labs.com/qmxp.html) HF transceiver.
 
-Running on the [M5Stack Tab5](https://docs.m5stack.com/en/core/tab5) (ESP32-P4 with a 5" 720×1280 touch display), the panadapter connects to the QMX as a USB host, decodes the I/Q in real time, and renders a touch-driven interface with tap-to-tune, pinch-zoom, onboard FT8, FT4, JS8, RTTY and WSPR decoding and transmit, a CW page, ADIF logging, and a matching browser web UI.
+Running on the [M5Stack Tab5](https://docs.m5stack.com/en/core/tab5) (ESP32-P4 with a 5" 720×1280 touch display), the panadapter connects to the QMX as a USB host, decodes the I/Q in real time, and renders a touch-driven interface with tap-to-tune, pinch-zoom, a 12-tile mode picker, onboard FT8, FT4, JS8, RTTY, PSK31, PSK63, Olivia and WSPR decoding and transmit, SSTV, WeFax and NavTex, a CW page, portable-activation tools, ADIF logging, and a matching browser web UI.
 
 **By Steffen Lav (OZ1LAV)**
 
@@ -13,9 +13,8 @@ Everything below is in the firmware **today**. Nothing needs a PC; only the item
 
 ### The short version
 
-- **A complete station with no PC.** A panadapter, the digital modes **FT8, FT4, JS8, RTTY
-  and WSPR**, and a CW page - each one a page of its own in the left drawer - on a
-  5-inch tablet that connects to the QMX with one USB cable. Decoding, transmitting,
+- **A complete station with no PC.** A panadapter, the digital modes **FT8, FT4, JS8, RTTY,
+  PSK31, PSK63, Olivia and WSPR**, and a CW page, on a 5-inch tablet that connects to the QMX with one USB cable. Decoding, transmitting,
   logging and uploading all run on the device.
 - **A real panadapter.** 48 kHz of spectrum and waterfall at 30 frames a second, a true
   zoom-FFT to ×24, tap and drag to tune, and a spectrum that holds still while you tune
@@ -39,6 +38,15 @@ Everything below is in the firmware **today**. Nothing needs a PC; only the item
 - **You see who is there, and who hears you** *(needs WiFi)*. POTA, RBN and DX cluster
   spots drawn on the trace, and a world map of the stations that reported your signal.
   See [Live Spots](guide/spots.md) and [Spot Map](guide/spot-map.md).
+- **One tap to any of 12 modes.** Swipe in from the left edge, or tap the **MODE:** title, and a
+  wall of tiles opens, grouped Operate, Weak signal, Keyboard text and Pictures and charts. The
+  browser has the same board.  See [Keyboard modes](guide/keyboard-modes.md).
+- **Keyboard text and pictures, decoded on the device.** PSK31, PSK63 and Olivia send and receive
+  text. SSTV, WeFax and NavTex receive pictures, weather charts and maritime messages; SSTV also sends.
+- **Portable activation** *(needs WiFi)*. Self-spot, On air now, Places nearby (stored on the SD
+  card per grid square), spot alerts and NCDXF beacons on the spot map.  See [Activations](guide/field-work.md).
+- **Voice messages and a recorder.** Four SSB voice messages you record in the browser, and an
+  RX audio recorder to the SD card. WSJT-X UDP output feeds GridTracker and JTAlert.
 - **WSPR with measured power.** The Tab5 measures real RF output per band, so the power
   you declare is the power that goes out. See [WSPR](guide/wspr.md).
 - **The QMX's own menus on the screen.** For a QMX+ with no control panel this is the only
@@ -135,7 +143,7 @@ Everything below is in the firmware **today**. Nothing needs a PC; only the item
   both tell you how many frames the message takes and how many seconds it holds the
   frequency *before* the radio is keyed. Directed messages and heartbeats are read and
   shown with the sender's callsign and grid. See [JS8](guide/js8.md).
-- **RTTY** — a page of its own, opened from the page picker: tap **MODE: RTTY**. RTTY
+- **RTTY** — a page of its own, opened from the page picker: tap the **RTTY** tile. RTTY
   decoded and sent by the Tab5 itself, on the radio's I/Q, with no PC and no sound card.
   Tap a signal and the decoder locks on it; **Auto** finds the speed, shift and polarity
   and keeps a change only when the copy gets better. Tap a callsign to work it, then
@@ -251,6 +259,18 @@ page states it.
 browser: tap a signal, and **Auto** follows its speed, shift and polarity; **CQ**, **Answer**,
 **Exch** and **73** in one press, or type live. **Receive audio no longer breaks up or drifts
 in pitch on a busy band.** See [RTTY](guide/rtty.md) and [Releases](releases.md).
+
+**v2.4.0 adds a mode picker and six new modes.** One screen of 12 tiles opens every mode. PSK31, PSK63, Olivia, SSTV, WeFax and NavTex are decoded on the Tab5 itself. For portable work there are Self-spot, On air now, Places nearby, spot alerts and NCDXF beacons on the spot map. Also new: SSB voice messages, an RX recorder, WSJT-X UDP output and a rebuilt Web Radio. See [Keyboard modes](guide/keyboard-modes.md), [Activations](guide/field-work.md) and [Releases](releases.md).
+
+**v2.3.0 adds an FT8 Roster** *(Dan AD8LV)*: the COUNTRY cell shows whether an entity is new,
+worked or confirmed, and the new Roster window can hide all but the stations you need -
+wanted entities, States and provinces, LoTW users - with confirmations from your LoTW report
+or your Wavelog server. The FT8 Options window is rebuilt. See [Roster](guide/ft8-rx.md#roster-v230)
+and [Releases](releases.md).
+
+**v2.2.1 fixes FT8 Fox/Hound and re-calls**: pending re-calls show on the Tab5 and in the browser,
+and Cancel clears them. A slashed call such as VP2V/WE9G shows the right country, and WSPR reports
+every decode to wsprnet, as WSJT-X does. See [Releases](releases.md).
 
 **v2.2.0 puts a USB mouse and keyboard beside the QMX** through any USB hub on the USB-A
 port, so Bluetooth can stay off - see [USB Hub, Mouse & Keyboard](guide/usb-hub.md). FT8 and
@@ -467,7 +487,7 @@ given a static IP address.
 
 **Stuck, or not sure what something is called?** The Tab5 can help you itself — see [Getting Help](getting-help.md).
 
-**Want the whole guide at once?** Download the [User Guide PDF](QMX-Panadapter-UserGuide-v2.2.0.pdf) — the whole user guide as one printable document.
+**Want the whole guide at once?** Download the [User Guide PDF](QMX-Panadapter-UserGuide-v2.4.0.pdf) — the whole user guide as one printable document.
 
 **Builder?** Head to [Build from Source](build/build.md) for ESP-IDF setup and the complete module map.
 

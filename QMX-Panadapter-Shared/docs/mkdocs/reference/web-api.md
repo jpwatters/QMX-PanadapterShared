@@ -164,6 +164,34 @@ scripts written before 2026-10-24 use it, and `/api/status` reports it under
 `set_screen` likewise refuses a name it does not know instead of falling back
 to the panadapter.
 
+**More actions** (all through `POST /api/cmd`; each reads from the code):
+
+| Action | Parameters | Effect |
+|---|---|---|
+| `mute` | `on` (optional) | Mute the speaker. Without `on` it toggles. The answer carries `muted`. |
+| `cq_parity` | `value`: -1 any, 0 EVEN, 1 ODD | Set the CQ slot window of the FT8 page, the same as the TXCQ button |
+| `hop` | `page`: `ft8` or `wspr`; `op`: `hold`, `resume` or `next` | Hold band, Resume and Next band. Only while band hopping is on. Keys nothing. |
+| `cw_clear` | none | Clear the decoded-CW window. The transcript on the SD card stays. |
+| `cw_enable` | `on` | Switch the CW page on or off (default on) |
+| `cw_profile` | `idx` (profile number). The answer means "asked for"; it takes about a second. | Apply a stored CW profile to the radio |
+| `wspr_enable` | `on` | Switch the WSPR page on or off |
+| `rx_rec` | `on` (optional) | Start or stop the receive recorder (WAV, 12 kHz mono, on the SD card). Without `on` it returns the status: `on`, `seconds`, `bytes`, `dropped`. Keys nothing. |
+| `wsjtx_udp` | `host`, `port` (default 2237) | Set the target for [WSJT-X UDP](../guide/wsjtx-udp.md). An empty `host` turns it off. Without `host` it returns the stored target. |
+| `spot_alert` | `list` | Set the [spot alert](../guide/field-work.md) list. An empty list turns it off. Without `list` it returns the stored list. |
+| `air_list` | `filter`, `update` | The On air now list: `rows` with `hz`, `mode`, `call`, `sig`, `ref`, `age` |
+| `air_tune` | `hz`, `call`, `mode` (the `m` number of the row) | Tune to a row of On air now |
+| `places_list` | `filter`, `update` | The Places nearby list: `rows` with `km`, `dir`, `sig`, `ref`, `name`, `type`, and the grid used |
+| `places_preload` | `grid` | Store the places around a grid on the SD card. It answers at once and runs in the background; `busy` and `stored` show the progress. |
+| `places_remove` | `grid` | Delete the stored list for one grid. Your own grid is refused. |
+| `places_use` | `grid` | Make a stored grid your own grid |
+| `self_spot` | none: preview. `post`:true and `comment`: post. `status`:true: how the last post ended | POTA self-spot. A post is public and follows the TX interlock. |
+| `touch` | `x`, `y` (screen coordinates); `ms` to hold; `x2`, `y2` to drag; `b` for a second finger | A finger on the Tab5 glass. It can press a button that transmits, so the TX interlock applies. |
+| `heap` | `mark`:true | Internal heap reading: free, minimum and DMA. `mark` restarts the low-water mark. |
+| `webradio_play` | `url`, `name` | Play a stream URL without the directory (development use) |
+| `webradio_stop` | none | Stop web radio |
+
+The other actions in the code are bench and test hooks. They are not part of the interface and can change at any release.
+
 Effects are applied asynchronously — mode and filter writes are queued onto the
 CAT poll task, and `cq_start`, `reply`, `qso_override` and `set_ft8_mode` onto
 the display task — so read `/api/status` or `/api/settings` to see the result
@@ -290,6 +318,91 @@ entirely when either grid is missing** — there is no null and no zero, so a cl
 should render an absent field as "unknown" rather than as a distance. `km` is in
 miles when the top-level `miles` flag is true, which mirrors the *Distance in
 miles* setting.
+
+`band` is the band the row was heard on. `ob` (other band) is `true` for a row
+kept from the band before a band hop; a reply to such a row is refused. `wk` is
+`true` when the call is in your log on the current band.
+
+**Roster fields (v2.3.0).** All of them are omitted when not known, never sent as
+null:
+
+| Field | Values | Meaning |
+|---|---|---|
+| `aw` | `new`, `band`, `wkd`, `cfm` | DXCC state of the entity: new, new on this band (only with Count: This band), worked, confirmed. Omitted for an unknown entity, while the own log is still being read, and on an `ob` row |
+| `st` | e.g. `TX`, `ON` | State/province code. Sent only while that country is chased and the State is known |
+| `as` | `new`, `band`, `wkd`, `cfm` | The same state as `aw`, for the State in `st` |
+| `lw` | `true` / `false` | The call uploaded to LoTW within 183 days. Omitted while the LoTW user list is not loaded |
+
+The roster filters themselves (*Only wanted entities*, *LoTW users only* and so
+on) are applied before the list is sent, as for the Tab5. In JS8 mode they are
+skipped; `aw` and the hide-worked-before filter still apply.
+
+### GET /api/award
+
+The DXCC counts behind the roster, from your own log merged with the loaded
+confirmations. Read-only. Optional query: `band=20m` (default: all bands,
+returned as `"mixed"`), and `call=K1ABC` to get one call's state.
+
+```json
+{
+  "ok": true, "band": "mixed", "worked": 142, "confirmed": 118,
+  "own_ready": true, "own_pairs": 1024, "ref_loaded": true,
+  "ref_records": 5120, "ref_confirmed_qsos": 3300,
+  "ref_worked": 139, "ref_confirmed": 118, "ref_eqsl": false,
+  "ref_time": 1765000000,
+  "wavelog": { "busy": false, "ok": true, "when": 1765010000,
+               "rows": 5200, "worked": 140, "confirmed": 119, "msg": "" },
+  "call": "K1ABC", "dxcc": 291, "state": "confirmed"
+}
+```
+
+- `own_ready` is `false` while the Tab5 still reads its own log at start.
+  `own_pairs` is the number of entity/band pairs found in it.
+- The `ref_*` fields are present only when confirmations are loaded.
+  `ref_records` and `ref_confirmed_qsos` count QSOs; `ref_worked` and
+  `ref_confirmed` count entities. `ref_eqsl` is `true` when eQSL counted.
+  `ref_time` is the load time (Unix seconds).
+- `wavelog` is the last Wavelog pull: `busy` while it runs, `ok` for the last
+  result, `when` (Unix seconds), and `msg` with the reason for a failure.
+- `call`, `dxcc` and `state` (`unknown`, `new`, `worked`, `confirmed`) are
+  present only with `call=`.
+
+An unknown `band` answers `{"ok":false,"error":"Unknown band."}`.
+
+### POST /api/award/import
+
+Loads DXCC confirmations from an ADIF file. The body is the file itself
+(`Content-Type: text/plain`), up to 64 MB. The Tab5 reads it in 8 KB pieces and
+keeps only the entity table; the file is not stored. The new table replaces the
+old one. If the upload fails, the old table stays.
+
+A QSO counts as confirmed with `LOTW_QSL_RCVD:Y` or `QSL_RCVD:Y`. Add `?eqsl=1` to
+also count `EQSL_QSL_RCVD:Y`.
+
+```json
+{ "ok": true, "bytes": 2483112, "ms": 4100, "records": 5120, "added": 5098,
+  "no_entity": 22, "confirmed_qsos": 3300, "dxcc_field": 5120,
+  "dxcc_disagree": 3, "ref_worked": 139, "ref_confirmed": 118 }
+```
+
+`no_entity` counts QSOs whose call has no DXCC entity; they are not counted.
+`dxcc_field` counts records that carry a `DXCC` field, and `dxcc_disagree` those
+where it differs from the entity the Tab5 finds from the call.
+
+Two other forms take no body:
+
+- `?clear=1` removes the loaded confirmations: `{"ok":true,"cleared":true}`.
+- `?wavelog=1` starts a Wavelog pull now, in the background:
+  `{"ok":true,"pulling":true}`. Read the result from `GET /api/award`.
+
+An error answers `{"ok":false,"error":"..."}`, for example for a file with no
+`<EOR>` in the first 32 KB.
+
+### POST /api/hamqth_creds
+
+Stores the HamQTH.com login the roster uses to find the State of US and Russian
+stations. Body: `{"user":"...","pass":"..."}`. Answers `{"ok":true}`. HamQTH is
+asked only while a State group is chased.
 
 ### GET /api/help
 

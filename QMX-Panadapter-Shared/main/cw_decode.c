@@ -1,6 +1,7 @@
 // See cw_decode.h. The parser is deliberately free of ESP dependencies so
 // test/cw_decode_harness.c can link the REAL function rather than a copy of it.
 
+#include "esp_attr.h"   // EXT_RAM_BSS_ATTR
 #include "cw_decode.h"
 
 #include <string.h>
@@ -339,7 +340,7 @@ static SemaphoreHandle_t s_lock;
 #define CW_SD_LINE_MAX     72     /* wrap a transcript line at this many chars */
 #define CW_SD_GAP_MS       15000  /* silence this long starts a fresh stamped line */
 
-static char     s_sd_pend[CW_SD_PENDING_CAP];
+static EXT_RAM_BSS_ATTR char     s_sd_pend[CW_SD_PENDING_CAP];
 static size_t   s_sd_pend_len;
 static int      s_sd_line_len;    /* chars on the transcript line being built */
 static uint32_t s_sd_last_ms;     /* when the last character was appended */
@@ -591,8 +592,8 @@ size_t cw_decode_line(char *out, size_t out_sz)
      * cell (`disp[g] ? disp[g] : ' '`), so an empty string left the rest of an
      * uninitialised stack buffer on screen: "0 &", "Ad !j", "<{k" - characters
      * the radio never sends (0 of 113082 TB frames in capture-bench1 had '{',
-     * '&' or lower case). Seen on the Tab5 briefly at boot, and in the Tab5
-     * simulator for as long as boot stalled (2026-11-15). */
+     * '&' or lower case). Seen on the Tab5 briefly at boot, and for as long
+     * as boot stalled (2026-11-15). */
     if (!s_ring) {
         size_t n = out_sz - 1 < CW_GRID_CELLS ? out_sz - 1 : CW_GRID_CELLS;
         memset(out, ' ', n);

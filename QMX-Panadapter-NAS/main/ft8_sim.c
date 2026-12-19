@@ -33,6 +33,7 @@ static volatile bool s_robot_down_pending;
 #include "ft8/message.h"
 
 #include <string.h>
+#include <stdlib.h>     // atoi - the Fox compound report
 #include <sys/time.h>   // sim_now_ms - the slot grid is in ms
 #include "esp_random.h"   // per-phantom fading
 #include <stdio.h>
@@ -207,12 +208,19 @@ static ft8_sim_phantom_t s_phantoms[N_PHANTOMS] = {
 // queued message, which pushed an exchange reply past its slot boundary and
 // out of ft8_qso_advance()'s scan (hardware-observed: R-09 landing at
 // boundary +1.5 s, missed every cycle, QSO never advanced).
+// dx_c2 non-NULL: send the Fox's compound form "call_to RR73; dx_c2 <call_de>
+// extra" instead (extra = an even report). A WSJT-X Fox sends that whenever two
+// or more hounds are in its queue, and it is the form issue #31 found nothing
+// parsed - so the phantom Fox must send it, or the bench never exercises it.
 static bool build_message(const char *call_to, const char *call_de, const char *extra,
                           bool use_fd, float tone_hz, int level_db,
-                          char *text_out, size_t text_cap, int *snr_out, int *score_out)
+                          char *text_out, size_t text_cap, int *snr_out, int *score_out,
+                          const char *dx_c2)
 {
     ftx_message_t msg;
-    ftx_message_rc_t rc = use_fd
+    ftx_message_rc_t rc = dx_c2
+        ? ftx_message_encode_dxped(&msg, NULL, call_to, dx_c2, call_de, atoi(extra))
+        : use_fd
         ? ftx_message_encode_arrl_fd(&msg, NULL, call_to, call_de, extra)
         : ftx_message_encode_std(&msg, NULL, call_to, call_de, extra);
     if (rc != FTX_MESSAGE_RC_OK) {
@@ -243,7 +251,7 @@ static void build_and_inject(const char *call_to, const char *call_de, const cha
     char text[FTX_MAX_MESSAGE_LENGTH];
     int snr_db, score;
     if (!build_message(call_to, call_de, extra, use_fd, tone_hz, level_db,
-                       text, sizeof(text), &snr_db, &score)) return;
+                       text, sizeof(text), &snr_db, &score, NULL)) return;
     ft8_screen_record_decode(text, score, snr_db, (int)tone_hz, slot_sec, 0);  // phantom = on-beat (dt 0)
     ESP_LOGI(TAG, "injected '%s' (snr=%d score=%d slot=%lld)", text, snr_db, score, (long long)slot_sec);
 }
@@ -258,12 +266,23 @@ static void build_and_inject(const char *call_to, const char *call_de, const cha
 // every other burst went undetected, so the phantom never answered it).
 // Returns true if it injected (caller then comes back next iteration for the
 // rest of the pool; TX detection runs in between).
+/* When the phantom Fox last scheduled a queue message (time(NULL)). */
+static int64_t s_fox_last_work = 0;
+
 static bool inject_next_idle_cq(int *idx)
 {
     int64_t slot_sec = sim_cur_slot();
     while (*idx < N_PHANTOMS) {
         int i = (*idx)++;
         if (s_phantoms[i].engaged) continue;
+        /* ⛔ ONE MESSAGE PER SLOT. The Fox's queue message lands at a slot
+         * start and this idle CQ ~10 s later, before the next end-of-slot
+         * tick - so the decode table only ever showed the CQ and the Fox
+         * detector never saw the queue (bench1, 2026-12-01: compound messages
+         * decoded, no "Fox seen" in 200 s; an earlier boot's timing happened
+         * to work). A real station cannot send twice in one slot, and a Fox
+         * working its queue does not CQ. */
+        if (s_phantoms[i].is_fox && time(NULL) - s_fox_last_work < 30) continue;
         level_drift(&s_phantoms[i]);
         build_and_inject("CQ", s_phantoms[i].call, s_phantoms[i].grid, false,
                          s_phantoms[i].tone_hz, s_phantoms[i].level_db, slot_sec);
@@ -311,9 +330,9 @@ static bool split_around(const char *full, const char *needle,
 // Landing is instant (pre-synthesized text), so these ARE the landing times.
 static int reply_visibility_delay_sec(void)
 {
-    qmx_settings_t s;
-    settings_load_all(&s);
-    return s.ft8_early_decode ? 13 : 16;
+    SETTINGS_ON_HEAP(s);
+    settings_load_all(s);
+    return s->ft8_early_decode ? 13 : 16;
 }
 
 // Set (or replace) a phantom's pending message. The expensive synth+decode
@@ -323,9 +342,21 @@ static int reply_visibility_delay_sec(void)
 // `to_call` is who the phantom is addressing - us for every ordinary reply, but a
 // Fox working its queue addresses somebody else entirely, which is the whole point
 // of the busy-frequency test (see s_fox_queue).
+static void set_pending_dx(ft8_sim_phantom_t *ph, const char *to_call,
+                           const char *extra, bool use_fd,
+                           bool early, int64_t first_slot, int repeats,
+                           const char *dx_c2);
 static void set_pending(ft8_sim_phantom_t *ph, const char *to_call,
                         const char *extra, bool use_fd,
                         bool early, int64_t first_slot, int repeats)
+{
+    set_pending_dx(ph, to_call, extra, use_fd, early, first_slot, repeats, NULL);
+}
+
+static void set_pending_dx(ft8_sim_phantom_t *ph, const char *to_call,
+                           const char *extra, bool use_fd,
+                           bool early, int64_t first_slot, int repeats,
+                           const char *dx_c2)
 {
     char text[FTX_MAX_MESSAGE_LENGTH];
     int snr, score;
@@ -335,7 +366,7 @@ static void set_pending(ft8_sim_phantom_t *ph, const char *to_call,
     // exercised on the bench.
     level_drift(ph);
     if (!build_message(to_call, ph->call, extra, use_fd, ph->tone_hz, ph->level_db,
-                       text, sizeof(text), &snr, &score)) {
+                       text, sizeof(text), &snr, &score, dx_c2)) {
         ph->pend_active = false;
         return;
     }
@@ -597,6 +628,25 @@ static void schedule_phantom_reply(ft8_sim_phantom_t *ph, const char *my_call,
         fmt_report(-9, extra, sizeof(extra));
     }
 
+    /* A real Fox with two or more hounds queued answers in the compound form:
+     * the report to us rides in the c2 half ("other RR73; US <FOX> -10"), and
+     * our RR73 in the c1 half ("US RR73; next <FOX> -12"). This is the exact
+     * shape of issue #31 (Dan AD8LV and K6VHF/HR9). */
+    if (ph->is_fox && !use_fd) {
+        static int fq = 0;
+        const int nq = (int)(sizeof(s_fox_queue) / sizeof(s_fox_queue[0]));
+        const char *other = s_fox_queue[fq++ % nq];
+        if (extra[0] == '+' || extra[0] == '-') {          // their report to us
+            set_pending_dx(ph, other, "-10", false, false, sim_next_slot(our_slot),
+                           repeats, my_call);
+            return;
+        }
+        if (strcmp(extra, "RR73") == 0) {
+            set_pending_dx(ph, my_call, "-12", false, false, sim_next_slot(our_slot),
+                           repeats, other);
+            return;
+        }
+    }
     set_pending(ph, my_call, extra, use_fd, false, sim_next_slot(our_slot), repeats);
 }
 
@@ -616,8 +666,8 @@ static void ft8_sim_task(void *arg)
             ft8_robot_stand_down("simulation turned off");
         }
 
-        qmx_settings_t s;
-        settings_load_all(&s);
+        SETTINGS_ON_HEAP(s);
+        settings_load_all(s);
         // FT4 WORKS HERE NOW (#256). This used to be FT8-only, and the reason
         // given was honest: the synth was hardcoded to FT8's waveform and the
         // slot arithmetic to a flat 15 s, so phantom traffic in FT4 would have
@@ -648,7 +698,7 @@ static void ft8_sim_task(void *arg)
          * JS8 station list. js8_sim.c is the one that belongs there, and it
          * gates on the same setting with the opposite protocol test - one
          * switch, two simulators, and the protocol decides. */
-        if (!s.sim_mode_en || ui_mode_get() != UI_MODE_FT8 ||
+        if (!s->sim_mode_en || ui_mode_get() != UI_MODE_FT8 ||
             ft8_op_mode_get() == FT8_OP_MODE_JS8) {
             if (was_active) {
                 ESP_LOGI(TAG, "sim mode idle (off, not on the FT8 page, or JS8 - js8_sim has it)");
@@ -678,7 +728,7 @@ static void ft8_sim_task(void *arg)
             last_tx_slot = -1;
             continue;
         }
-        if (!s.my_callsign[0]) {
+        if (!s->my_callsign[0]) {
             if (!warned_no_call) {
                 ESP_LOGW(TAG, "sim mode ON but no callsign set (Settings) - idling, nothing will be injected");
                 warned_no_call = true;
@@ -688,7 +738,7 @@ static void ft8_sim_task(void *arg)
         }
         warned_no_call = false;
         if (!was_active) {
-            ESP_LOGI(TAG, "sim mode ON (my_call=%s)", s.my_callsign);
+            ESP_LOGI(TAG, "sim mode ON (my_call=%s)", s->my_callsign);
             was_active = true;
             // Mirror the OFF transition below: real decodes/pileup callers
             // sitting on screen from before the toggle are exactly as
@@ -702,8 +752,8 @@ static void ft8_sim_task(void *arg)
 
         char my_call[FT8_CALL_MAX_LEN];
         size_t n = 0;
-        for (; s.my_callsign[n] && n < sizeof(my_call) - 1; n++) {
-            my_call[n] = (char)toupper((unsigned char)s.my_callsign[n]);
+        for (; s->my_callsign[n] && n < sizeof(my_call) - 1; n++) {
+            my_call[n] = (char)toupper((unsigned char)s->my_callsign[n]);
         }
         my_call[n] = '\0';
 
@@ -769,7 +819,7 @@ static void ft8_sim_task(void *arg)
                             // if the state calls for it (e.g. 73 ack).
                             if (strcmp(suffix, "RR73") == 0 || strcmp(suffix, "73") == 0)
                                 s_phantoms[i].worked = true;
-                            schedule_phantom_reply(&s_phantoms[i], my_call, suffix, qso_state, s.field_day_en, our_slot);
+                            schedule_phantom_reply(&s_phantoms[i], my_call, suffix, qso_state, s->field_day_en, our_slot);
                             matched = true;
                             break;
                         }
@@ -822,22 +872,29 @@ static void ft8_sim_task(void *arg)
         // called it - so detection could never fire first, and the one station that
         // DID get identified as a Fox was a phantom at 700 Hz that simply calls CQ.
         {
-            static int64_t last_fox_work = 0;
             int64_t nowq = time(NULL);
             for (int i = 0; i < N_PHANTOMS; i++) {
                 ft8_sim_phantom_t *fx = &s_phantoms[i];
                 if (!fx->is_fox || fx->engaged || fx->pend_active) continue;
                 // Every other slot (30 s), which is the Fox's own parity.
-                if (nowq - last_fox_work < 30) continue;
-                last_fox_work = nowq;
+                if (nowq - s_fox_last_work < 30) continue;
+                s_fox_last_work = nowq;
                 static int qn = 0;
                 const int nq = (int)(sizeof(s_fox_queue) / sizeof(s_fox_queue[0]));
                 const char *victim = s_fox_queue[qn++ % nq];
                 // Alternate report / RR73 so the queue looks like real traffic
                 // rather than one message repeated at different callsigns.
-                const char *extra = (qn % 2) ? "-11" : "RR73";
-                set_pending(fx, victim, extra, false, true,
-                            sim_next_slot(sim_cur_slot()), 1);
+                // Every other one in the compound form, as a real Fox with a
+                // queue sends - the only shape ft8_hound_looks_like_fox() now
+                // accepts as proof of a Fox (issue #26.3).
+                if (qn % 2) {
+                    set_pending(fx, victim, "-11", false, true,
+                                sim_next_slot(sim_cur_slot()), 1);
+                } else {
+                    const char *prev = s_fox_queue[(qn + nq - 2) % nq];
+                    set_pending_dx(fx, prev, "-12", false, true,
+                                   sim_next_slot(sim_cur_slot()), 1, victim);
+                }
                 fx->engaged = false;   // it owes US nothing; keep it CQ-able too
                 break;                 // one per iteration - synth is not free
             }

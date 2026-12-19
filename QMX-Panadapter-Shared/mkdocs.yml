@@ -34,6 +34,10 @@ nav:
     - FT8 TX: guide/ft8-tx.md
     - CW: guide/cw.md
     - RTTY: guide/rtty.md
+    - PSK31, Olivia, NavTex, WeFax, SSTV: guide/keyboard-modes.md
+    - Activations - Self-spot, Places: guide/field-work.md
+    - WSJT-X UDP: guide/wsjtx-udp.md
+    - SSB voice messages, RX recorder: guide/voice-recording.md
     - Web Radio: guide/webradio.md
     - JS8: guide/js8.md
     - Time Sync: guide/time-sync.md

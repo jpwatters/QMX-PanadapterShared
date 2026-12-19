@@ -1,7 +1,7 @@
-From 88bf3f94b6db9afe3d65ba6ee76ab23efe6d436f Mon Sep 17 00:00:00 2001
+From 67c46a920ee51720e69466bd54ec3a4a1f99c5cb Mon Sep 17 00:00:00 2001
 From: J P <1953637+jpwatters@users.noreply.github.com>
 Date: Sun, 4 Oct 2026 00:57:14 +0000
-Subject: [PATCH 01/54] Network radio: use a QMX plugged into a Synology NAS
+Subject: [PATCH 01/55] Network radio: use a QMX plugged into a Synology NAS
  over TCP/IP
 
 Adds a "network radio" source so the Tab5 can use a QMX that is plugged
@@ -2570,10 +2570,10 @@ literal 0
 HcmV?d00001
 
 diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
-index 59006d47..84002023 100644
+index cf74a522..07bd4328 100644
 --- a/main/CMakeLists.txt
 +++ b/main/CMakeLists.txt
-@@ -136,6 +136,7 @@ idf_component_register(
+@@ -167,6 +167,7 @@ idf_component_register(
          "net/filebrowser.c"
          "usb_hid_mouse.c"
          "net/rigctld_server.c"
@@ -2582,10 +2582,10 @@ index 59006d47..84002023 100644
          "net/manual_embed.c"
          "net/update_check.c"
 diff --git a/main/audio/audio.c b/main/audio/audio.c
-index e6af2885..c621b166 100644
+index f879e4f8..0e89cc8b 100644
 --- a/main/audio/audio.c
 +++ b/main/audio/audio.c
-@@ -20,6 +20,7 @@
+@@ -21,6 +21,7 @@
  #include "psram_task.h"
  #include "ui.h"
  #include "storage/settings.h"   // rx_source_is_real: which producer feeds the ring
@@ -2593,7 +2593,7 @@ index e6af2885..c621b166 100644
  
  static const char *TAG = "audio";
  
-@@ -712,6 +713,48 @@ static bool process_rx(void)
+@@ -739,6 +740,48 @@ static bool process_rx(void)
      }
  }
  
@@ -2642,7 +2642,7 @@ index e6af2885..c621b166 100644
  static esp_err_t open_and_start(uint8_t addr, uint8_t iface_num)
  {
      const uac_host_device_config_t dev_cfg = {
-@@ -783,7 +826,11 @@ static void audio_task(void *arg)
+@@ -824,7 +867,11 @@ static void audio_task(void *arg)
          if (xQueueReceive(s_evt_queue, &e, 0) == pdTRUE) {
              switch (e.kind) {
              case AE_RX_CONNECTED:
@@ -2679,7 +2679,7 @@ index fca97794..50553b42 100644
  // when a session starts or ends - a new stream begins on a frame boundary, and
  // carrying a fragment across would misalign the interleave from the first
 diff --git a/main/cat/cat.c b/main/cat/cat.c
-index f9e8e462..ca423b9b 100644
+index 6bca7d15..2601b9d1 100644
 --- a/main/cat/cat.c
 +++ b/main/cat/cat.c
 @@ -23,6 +23,8 @@
@@ -2691,7 +2691,7 @@ index f9e8e462..ca423b9b 100644
  #include "bsp/m5stack_tab5.h"
  
  #include "wspr_rx.h"   // wspr_pa_guard_release_pending - see the VN; handler
-@@ -60,6 +62,14 @@ static const char *TAG = "cat";
+@@ -61,6 +63,14 @@ static const char *TAG = "cat";
  static TaskHandle_t s_poll_task = NULL;
  static EventGroupHandle_t s_evt_group = NULL;
  static cdc_acm_dev_hdl_t s_cdc_dev = NULL;
@@ -2706,7 +2706,7 @@ index f9e8e462..ca423b9b 100644
  static volatile bool s_cat_ready = false;
  
  /* ⭐ THE ONE PLACE A CAT COMMAND LEAVES THIS FIRMWARE (T46).
-@@ -179,6 +189,8 @@ __attribute__((weak)) bool cat_link_silent_hook(void) { return false; }
+@@ -180,6 +190,8 @@ __attribute__((weak)) bool cat_link_silent_hook(void) { return false; }
  
  static esp_err_t cat_tx(const void *data, size_t len, uint32_t timeout_ms)
  {
@@ -2715,7 +2715,7 @@ index f9e8e462..ca423b9b 100644
      cdc_acm_dev_hdl_t dev = s_cdc_dev;
      if (!dev) return ESP_ERR_INVALID_STATE;
      tx_hist_note(data, len);
-@@ -973,7 +985,7 @@ void cat_cw_poll_set_active(bool active)
+@@ -989,7 +1001,7 @@ void cat_cw_poll_set_active(bool active)
  }
  esp_err_t cat_send_raw_cmd(const char *fmt, ...)
  {
@@ -2724,7 +2724,7 @@ index f9e8e462..ca423b9b 100644
      char buf[64];
      va_list ap;
      va_start(ap, fmt);
-@@ -1011,7 +1023,7 @@ esp_err_t cat_send_external_cmd(const char *cmd, int sockfd, char *err, size_t e
+@@ -1027,7 +1039,7 @@ esp_err_t cat_send_external_cmd(const char *cmd, int sockfd, char *err, size_t e
  {
      if (err && err_len) err[0] = '\0';
      if (!cmd || !cmd[0]) return ESP_ERR_INVALID_ARG;
@@ -2733,7 +2733,7 @@ index f9e8e462..ca423b9b 100644
  
      cat_keying_t k;
      cat_keying_classify(cmd, &k);
-@@ -1064,7 +1076,7 @@ esp_err_t cat_send_external_cmd(const char *cmd, int sockfd, char *err, size_t e
+@@ -1080,7 +1092,7 @@ esp_err_t cat_send_external_cmd(const char *cmd, int sockfd, char *err, size_t e
  
  esp_err_t cat_query_power_swr(float *power_w, float *swr)
  {
@@ -2742,7 +2742,7 @@ index f9e8e462..ca423b9b 100644
  
      s_pc_resp_len = 0;
      s_sw_resp_len = 0;
-@@ -1108,7 +1120,7 @@ esp_err_t cat_query_power_swr(float *power_w, float *swr)
+@@ -1124,7 +1136,7 @@ esp_err_t cat_query_power_swr(float *power_w, float *swr)
  // keyed, same as the unchanged end-of-burst query.
  esp_err_t cat_pwr_swr_async_send(void)
  {
@@ -2751,7 +2751,7 @@ index f9e8e462..ca423b9b 100644
      s_pc_resp_len = 0;
      s_sw_resp_len = 0;
      return cat_tx("PC;SW;", 6, 50);
-@@ -2349,7 +2361,7 @@ const char *const *cat_cw_qsk_modes(void) { return s_qsk_modes; }
+@@ -2393,7 +2405,7 @@ const char *const *cat_cw_qsk_modes(void) { return s_qsk_modes; }
  
  bool cat_apply_cw_profile(uint16_t centre_hz, uint8_t mask)
  {
@@ -2760,7 +2760,7 @@ index f9e8e462..ca423b9b 100644
      s_pending_prof_mask   = mask;
      s_pending_prof_centre = centre_hz;   /* set LAST - it is the "go" flag */
      return true;
-@@ -2875,7 +2887,7 @@ static void poll_task(void *arg)
+@@ -2919,7 +2931,7 @@ static void poll_task(void *arg)
  
      int phase = 0;
      int poll_fail = 0;   // consecutive poll-TX failures; one transient timeout must not kill the poll
@@ -2769,7 +2769,7 @@ index f9e8e462..ca423b9b 100644
          /* RX watchdog - see the note above the declaration. Checked once a
           * second so the arithmetic costs nothing at the 50 ms poll rate, and
           * only while we are actually polling: a paused link (FT8 burst, the
-@@ -3655,7 +3667,7 @@ static void band_scan_restore(uint32_t pre_freq, char pre_mode_digit)
+@@ -3745,7 +3757,7 @@ static void band_scan_restore(uint32_t pre_freq, char pre_mode_digit)
   * and the mode. */
  void cat_band_scan_restore_test(uint32_t pre_freq, char pre_mode_digit)
  {
@@ -2778,7 +2778,7 @@ index f9e8e462..ca423b9b 100644
          ESP_LOGW(TAG, "restore test: no CAT link");
          return;
      }
-@@ -3668,10 +3680,44 @@ void cat_band_scan_restore_test(uint32_t pre_freq, char pre_mode_digit)
+@@ -3758,10 +3770,44 @@ void cat_band_scan_restore_test(uint32_t pre_freq, char pre_mode_digit)
      band_scan_restore(pre_freq, pre_mode_digit);
  }
  
@@ -2824,7 +2824,7 @@ index f9e8e462..ca423b9b 100644
          if (err == ESP_OK) {
              s_rx_len = 0;
              s_last_freq_hz = 0;
-@@ -4217,6 +4263,19 @@ static void link_task(void *arg)
+@@ -4346,6 +4392,19 @@ static void link_task(void *arg)
              xEventGroupWaitBits(s_evt_group, EVT_DEV_GONE,
                                  pdTRUE, pdFALSE, portMAX_DELAY);
              ESP_LOGW(TAG, "QMX gone, cleaning up");
@@ -2844,7 +2844,7 @@ index f9e8e462..ca423b9b 100644
              if (s_cdc_dev) {
                  cdc_acm_dev_hdl_t dev = s_cdc_dev;
                  // Clear the handle FIRST so poll_task's "while (s_cdc_dev !=
-@@ -4277,7 +4336,7 @@ __attribute__((noinline)) esp_err_t cat_set_frequency(uint32_t freq_hz)
+@@ -4406,7 +4465,7 @@ __attribute__((noinline)) esp_err_t cat_set_frequency(uint32_t freq_hz)
  
  static esp_err_t set_frequency_from(uint32_t freq_hz, const void *caller)
  {
@@ -2853,7 +2853,7 @@ index f9e8e462..ca423b9b 100644
          return ESP_ERR_INVALID_STATE;  // QMX not connected
      }
  
-@@ -4497,7 +4556,7 @@ esp_err_t cat_set_mode(const char *mode)
+@@ -4626,7 +4685,7 @@ esp_err_t cat_set_mode(const char *mode)
          ESP_LOGW(TAG, "cat_set_mode: unknown mode '%s'", mode ? mode : "(null)");
          return ESP_ERR_INVALID_ARG;
      }
@@ -2862,7 +2862,7 @@ index f9e8e462..ca423b9b 100644
      // ⛔ WAS THE ONE BLOCKING CDC WRITER IN THIS FILE WITH NO s_poll_paused
      // GUARD (found 2026-09-16, chasing Randy N4OPI's "web Apply hangs and
      // loses the QMX, only during an active QSO/CQ exchange, needs a power
-@@ -4532,7 +4591,7 @@ esp_err_t cat_set_mode(const char *mode)
+@@ -4661,7 +4720,7 @@ esp_err_t cat_set_mode(const char *mode)
  esp_err_t cat_set_passband_hz(uint32_t hz)
  {
      if (hz < 50 || hz > 9999) return ESP_ERR_INVALID_ARG;
@@ -2871,7 +2871,7 @@ index f9e8e462..ca423b9b 100644
  
      uint64_t now = esp_timer_get_time();
      if (now - s_last_tx_us < 200000) return ESP_ERR_TIMEOUT;
-@@ -4564,7 +4623,7 @@ esp_err_t cat_set_qmx_time(int hour, int min, int sec)
+@@ -4693,7 +4752,7 @@ esp_err_t cat_set_qmx_time(int hour, int min, int sec)
  
  esp_err_t cat_query_qmx_time(int *out_hour, int *out_min, int *out_sec)
  {
@@ -2880,7 +2880,7 @@ index f9e8e462..ca423b9b 100644
  
      /* ⛔ NOT WHILE A BURST IS KEYED. This was missing, and it is what let the
       * RTC read clear a WSPR burst's hold 30 s into a 110.6 s transmission -
-@@ -5058,7 +5117,7 @@ esp_err_t cat_ta_latency_probe(int count, int interval_ms, bool logged,
+@@ -5187,7 +5246,7 @@ esp_err_t cat_ta_latency_probe(int count, int interval_ms, bool logged,
  // already owns the CDC pipe (FT8 TX pauses the same poll flag).
  esp_err_t cat_gps_tick_sync(int *out_hour, int *out_min, int *out_sec, int64_t *out_flip_us)
  {
@@ -2889,7 +2889,7 @@ index f9e8e462..ca423b9b 100644
      if (cat_poll_held_by_other(CAT_HOLD_TIME_SYNC)) {
          ESP_LOGI(TAG, "GPS tick skipped - %s holds the link", hold_name(s_poll_holds));
          return ESP_ERR_INVALID_STATE;   // a burst owns the pipe
-@@ -5169,6 +5228,20 @@ esp_err_t cat_gps_tick_sync(int *out_hour, int *out_min, int *out_sec, int64_t *
+@@ -5298,6 +5357,20 @@ esp_err_t cat_gps_tick_sync(int *out_hour, int *out_min, int *out_sec, int64_t *
  // `while (s_cdc_dev != NULL)` lets it exit, wait for it, and only then close.
  void cat_usb_shutdown(void)
  {
@@ -2911,10 +2911,10 @@ index f9e8e462..ca423b9b 100644
      if (!dev) {
          ESP_LOGI(TAG, "shutdown: no CAT device open");
 diff --git a/main/cat/cat.h b/main/cat/cat.h
-index afe84872..cf73cf50 100644
+index f04e915c..27fb8001 100644
 --- a/main/cat/cat.h
 +++ b/main/cat/cat.h
-@@ -907,3 +907,15 @@ bool cat_force_rx_pending(void);
+@@ -912,3 +912,15 @@ bool cat_force_rx_pending(void);
   * Reached from POST /api/cmd {"action":"band_scan_restore_test", ...}. Nothing
   * calls it in normal operation; it sends no TX. */
  void cat_band_scan_restore_test(uint32_t pre_freq, char pre_mode_digit);
@@ -2931,7 +2931,7 @@ index afe84872..cf73cf50 100644
 +/** @brief "usb", "net" or "none" - which transport the CAT link is using. */
 +const char *cat_get_transport(void);
 diff --git a/main/main.c b/main/main.c
-index 39625e74..fce6c57f 100644
+index d8ac41a2..cc65f57d 100644
 --- a/main/main.c
 +++ b/main/main.c
 @@ -19,6 +19,7 @@
@@ -2942,7 +2942,7 @@ index 39625e74..fce6c57f 100644
  #include "cw_decode.h"
  #include "audio.h"
  #include "line_in.h"   // the 3.5 mm jack as a receive source
-@@ -650,6 +651,15 @@ void app_main(void)
+@@ -660,6 +661,15 @@ void app_main(void)
       * link task retrying a device that cannot appear, and the UI showing a
       * radio that is not there. */
      if (!rx_src_real) {
@@ -3469,10 +3469,10 @@ index 00000000..2dfd794e
 +uint32_t radio_relay_iq_pairs_total(void);
 +const char *radio_relay_last_error(void);
 diff --git a/main/net/webserver.c b/main/net/webserver.c
-index 96c1bcaf..84bc5adb 100644
+index 1b674101..795569a9 100644
 --- a/main/net/webserver.c
 +++ b/main/net/webserver.c
-@@ -111,6 +111,7 @@
+@@ -135,6 +135,7 @@
  #include <ctype.h>
  #include "net/manual_embed.h"  // manual_embed_get - /api/manual serves the built-in manual
  #include "config_io.h"         // config_io_export / config_io_import
@@ -3480,7 +3480,7 @@ index 96c1bcaf..84bc5adb 100644
  #include "usb_replug.h"        // usb_replug (hidden /api/cmd recovery action)
  #include "gpio_relay.h"        // gpio_pulse - remote relay for a QMX power cycle
  #include "unit_gps/unit_gps.h" // /api/status port.gps - the PORT.A pipeline state
-@@ -831,6 +832,7 @@ static esp_err_t status_handler(httpd_req_t *req)
+@@ -873,6 +874,7 @@ static esp_err_t status_handler(httpd_req_t *req)
      /* RTTY page: Freq shows dial + this (the MARK) - rtty_screen_view.h. */
      if (ui_mode_get() == UI_MODE_RTTY)
          cJSON_AddNumberToObject(root, "rtty_mark_off", rtty_screen_view_mark_offset_hz());
@@ -3488,7 +3488,7 @@ index 96c1bcaf..84bc5adb 100644
      cJSON_AddStringToObject(root, "qmx_fw",       cat_get_qmx_fw());
      cJSON_AddStringToObject(root, "mode",         ui_get_mode_str());
      // Decoded CW, EXACTLY the line the Tab5 is drawing - same grid, same wrap
-@@ -6299,6 +6301,70 @@ static esp_err_t eqsl_upload_handler(httpd_req_t *req)
+@@ -6847,6 +6849,70 @@ static esp_err_t eqsl_upload_handler(httpd_req_t *req)
      return httpd_resp_sendstr(req, "{\"status\":\"uploading\"}");
  }
  
@@ -3559,20 +3559,20 @@ index 96c1bcaf..84bc5adb 100644
  static const httpd_uri_t uri_eqsl_creds = {
      .uri = "/api/eqsl_creds", .method = HTTP_POST, .handler = eqsl_creds_handler,
  };
-@@ -10520,6 +10586,8 @@ esp_err_t webserver_start(void)
+@@ -11281,6 +11347,8 @@ esp_err_t webserver_start(void)
      reg(&uri_help);
      reg(&uri_manual);
      reg(&uri_eqsl_creds);
 +    reg(&uri_relay_get);    // network radio (QMX on a NAS)
 +    reg(&uri_relay_post);
      reg(&uri_qrz_lookup_creds);
+     reg(&uri_hamqth_creds);
      reg(&uri_eqsl_upload);
-     reg(&uri_cloudlog_creds);
 diff --git a/main/net/www/index.html b/main/net/www/index.html
-index 92ae2fa8..7c854811 100644
+index 57eb74cc..5d90506e 100644
 --- a/main/net/www/index.html
 +++ b/main/net/www/index.html
-@@ -1861,6 +1861,7 @@
+@@ -2003,6 +2003,7 @@
          <a href="#" class="screen-to" data-screen="ft4" style="color:#FF6A00" title="Open the FT8 page on the Tab5 and select FT4">Switch to FT4</a>
          <a href="#" class="screen-to" data-screen="js8" style="color:#E040FB" title="Open the FT8 page on the Tab5 and select JS8">Switch to JS8</a>
          <a href="#" class="screen-to" data-screen="wspr" style="color:#5CC060" title="Open the WSPR page on the Tab5">Switch to WSPR</a>
@@ -3580,7 +3580,7 @@ index 92ae2fa8..7c854811 100644
          <!-- T18 noise reduction for the audio Listen plays, done in this
               browser. ⛔ A MENU ROW, NOT A TOP-BAR BUTTON. It was first built as
               a button beside Listen: 81 px, MEASURED to push the top bar into
-@@ -8227,6 +8228,39 @@ function paintPaused(on) {
+@@ -8914,6 +8915,39 @@ function paintPaused(on) {
      bar.remove();
    }
  }
@@ -3620,7 +3620,7 @@ index 92ae2fa8..7c854811 100644
  document.getElementById("pause-btn").addEventListener("click", async () => {
    await sendCmd({ action: pausedNow ? "resume" : "pause" });
    paintPaused(!pausedNow);   // optimistic; the next status poll is authoritative
-@@ -8923,6 +8957,7 @@ async function tick() {
+@@ -9674,6 +9708,7 @@ async function tick() {
       * one poll has had time to return carrying it. That window is the debounce
       * plus a round trip; anything shorter and the last snap-back still shows. */
      radioFreqHz = s.freq_hz || 0;      /* always - see its declaration */
@@ -3629,10 +3629,10 @@ index 92ae2fa8..7c854811 100644
      lastPassbandHz = s.passband_hz || 0;
      lastCwFilterMask = (typeof s.cw_filter_mask === "number") ? s.cw_filter_mask : 0;
 diff --git a/main/qmx_term.c b/main/qmx_term.c
-index 84920a1f..c28456b4 100644
+index 7da4a728..a66e6ce7 100644
 --- a/main/qmx_term.c
 +++ b/main/qmx_term.c
-@@ -10,6 +10,7 @@
+@@ -9,6 +9,7 @@
  #include "freertos/semphr.h"
  #include "util/psram_task.h"
  #include "cat.h"          /* cat_request_iq_reassert - see close_locked */
@@ -3640,7 +3640,7 @@ index 84920a1f..c28456b4 100644
  #include "ui.h"           /* ui_flat_mode_reset                        */
  #include <string.h>
  #include <stdio.h>
-@@ -59,6 +60,10 @@ static uint32_t          s_pre_freq_hz;
+@@ -57,6 +58,10 @@ static uint32_t          s_pre_freq_hz;
  static char              s_pre_mode[12];
  
  static cdc_acm_dev_hdl_t s_dev;
@@ -3651,7 +3651,7 @@ index 84920a1f..c28456b4 100644
  static ansi_term_t      *s_scr;          /* PSRAM: ~4 KB of cells */
  static bool              s_open;
  static int64_t           s_last_activity_us;
-@@ -164,6 +169,7 @@ static void log_rx_tail(const char *why)
+@@ -181,6 +186,7 @@ static void log_rx_tail(const char *why)
  
  static bool tx(const char *s, int len)
  {
@@ -3659,7 +3659,7 @@ index 84920a1f..c28456b4 100644
      if (!s_dev) return false;
      return cdc_acm_host_data_tx_blocking(s_dev, (const uint8_t *)s, len, 300) == ESP_OK;
  }
-@@ -478,6 +484,7 @@ static void close_locked(void)
+@@ -504,6 +510,7 @@ static void close_locked(void)
      } else {
          s_open = false;
      }
@@ -3667,7 +3667,7 @@ index 84920a1f..c28456b4 100644
      if (s_dev) { cdc_acm_host_close(s_dev); s_dev = NULL; }
  
      /* ⭐ Hand the radio back the way the operator-pause resume does, because a
-@@ -556,6 +563,15 @@ static void on_cdc_event(const cdc_acm_host_dev_event_data_t *ev, void *arg)
+@@ -590,6 +597,15 @@ static void on_cdc_event(const cdc_acm_host_dev_event_data_t *ev, void *arg)
      if (s_dev) { cdc_acm_host_close(s_dev); s_dev = NULL; }
  }
  
@@ -3683,7 +3683,7 @@ index 84920a1f..c28456b4 100644
  static void idle_task(void *arg)
  {
      (void)arg;
-@@ -604,6 +620,26 @@ bool qmx_term_open(void)
+@@ -634,6 +650,26 @@ bool qmx_term_open(void)
          snprintf(s_pre_mode, sizeof(s_pre_mode), "%s", (m && m[0]) ? m : "");
      }
  
@@ -3710,15 +3710,15 @@ index 84920a1f..c28456b4 100644
      const cdc_acm_host_device_config_t cfg = {
          .connection_timeout_ms = 1000,
          .out_buffer_size = 64,
-@@ -655,6 +691,7 @@ bool qmx_term_open(void)
+@@ -686,6 +722,7 @@ bool qmx_term_open(void)
      };
      cdc_acm_host_line_coding_set(s_dev, &lc);
      cdc_acm_host_set_control_line_state(s_dev, true, true);
 +    }   /* USB */
  
      s_open = true;
-     s_last_activity_us = esp_timer_get_time();
-@@ -754,7 +791,8 @@ bool qmx_term_open(void)
+     if (!cat_user_pause_active()) {
+@@ -789,7 +826,8 @@ bool qmx_term_open(void)
          s_idle_task = psram_task_create_reapable(idle_task, "qmx_term_idle", 3072, NULL, 2,
                                          tskNO_AFFINITY);
      }
@@ -3729,20 +3729,20 @@ index 84920a1f..c28456b4 100644
      return true;
  }
 diff --git a/main/storage/config_io.c b/main/storage/config_io.c
-index de8c9202..286873d1 100644
+index c93d0662..02754669 100644
 --- a/main/storage/config_io.c
 +++ b/main/storage/config_io.c
-@@ -162,6 +162,8 @@ char *config_io_export(size_t *out_len)
-     APP("qrz_lookup_pass    = %s\n", c.qrz_lookup_pass);
-     APP("eqsl_user          = %s\n", c.eqsl_user);
-     APP("eqsl_pass          = %s\n", c.eqsl_pswd);
-+    APP("relay_host         = %s\n", c.relay_host);   // QMX on a NAS (tools/nas-relay); empty = QMX on USB
-+    APP("relay_port         = %u\n", (unsigned)c.relay_port);
-     APP("cloudlog_url       = %s\n", c.cloudlog_url);
-     APP("cloudlog_key       = %s\n", c.cloudlog_key);
-     APP("cloudlog_station   = %s\n", c.cloudlog_station);
-@@ -594,6 +596,15 @@ int config_io_import(char *text)
-             else if (!strcasecmp(key, "qrz_lookup_pass"))   settings_set_qrz_lookup_pass(val);
+@@ -167,6 +167,8 @@ char *config_io_export(size_t *out_len)
+     APP("hamqth_pass        = %s\n", c->hamqth_pass);
+     APP("eqsl_user          = %s\n", c->eqsl_user);
+     APP("eqsl_pass          = %s\n", c->eqsl_pswd);
++    APP("relay_host         = %s\n", c->relay_host);   // QMX on a NAS (tools/nas-relay); empty = QMX on USB
++    APP("relay_port         = %u\n", (unsigned)c->relay_port);
+     APP("cloudlog_url       = %s\n", c->cloudlog_url);
+     APP("cloudlog_key       = %s\n", c->cloudlog_key);
+     APP("cloudlog_station   = %s\n", c->cloudlog_station);
+@@ -616,6 +618,15 @@ int config_io_import(char *text)
+             else if (!strcasecmp(key, "hamqth_pass"))       settings_set_hamqth_pass(val);
              else if (!strcasecmp(key, "eqsl_user"))         settings_set_eqsl_user(val);
              else if (!strcasecmp(key, "eqsl_pass"))         settings_set_eqsl_pswd(val);
 +            else if (!strcasecmp(key, "relay_host") || !strcasecmp(key, "relay_port")) {
@@ -3758,10 +3758,10 @@ index de8c9202..286873d1 100644
              else if (!strcasecmp(key, "cloudlog_key"))      settings_set_cloudlog_key(val);
              else if (!strcasecmp(key, "cloudlog_station"))  settings_set_cloudlog_station(val);
 diff --git a/main/storage/settings.c b/main/storage/settings.c
-index 25a93c6a..405b49cb 100644
+index a98db283..3a85c6b0 100644
 --- a/main/storage/settings.c
 +++ b/main/storage/settings.c
-@@ -102,6 +102,8 @@ static const char *TAG = "settings";
+@@ -103,6 +103,8 @@ static const char *TAG = "settings";
  #define KEY_QRZ_UPLOADED "qrz_upl_n"
  #define KEY_EQSL_USER    "eqsl_user"
  #define KEY_EQSL_PSWD    "eqsl_pswd"
@@ -3769,33 +3769,33 @@ index 25a93c6a..405b49cb 100644
 +#define KEY_RELAY_PORT   "relay_port"
  #define KEY_QRZ_LU_USER  "qrz_lu_user"
  #define KEY_QRZ_LU_PASS  "qrz_lu_pass"
- #define KEY_EQSL_UPLOADED "eqsl_upl_n"
-@@ -297,7 +299,7 @@ static const char *TAG = "settings";
+ #define KEY_HQ_USER      "hamqth_user"  /* HamQTH lookup, States (issue 25) */
+@@ -303,7 +305,7 @@ static const char *TAG = "settings";
   * taken every one of them while the comment still said 62. Bumped to 5 words
   * rather than land the next person on a full bitmap behind a wrong number.
   * Cost is 4 bytes. Recount before trusting this figure again. */
--#define DIRTY_WORDS      6                        /* 192 bits; highest used 168, 23 spare */
-+#define DIRTY_WORDS      6                        /* 192 bits; highest used 169, 22 spare */
+-#define DIRTY_WORDS      6                        /* 192 bits; highest used 170, 21 spare */
++#define DIRTY_WORDS      6                        /* 192 bits; highest used 173, 18 spare */
  #define DIRTY_BITS_MAX   (DIRTY_WORDS * 32)
  
  typedef struct { uint32_t w[DIRTY_WORDS]; } dirty_t;
-@@ -545,6 +547,7 @@ static inline bool dirty_test_any(const dirty_t *d, const uint8_t *bits, size_t
+@@ -555,6 +557,7 @@ static inline bool dirty_test_any(const dirty_t *d, const uint8_t *bits, size_t
  #define DIRTY_CW_CONTEST       159  /* contest name/ID */
  #define DIRTY_RTTY             160  /* R019 RTTY receive settings blob - first bit of word 6 */
  #define DIRTY_RTTY_CONTEST     161  /* R030 RTTY contest blob */
-+#define DIRTY_RELAY           169  /* network radio: relay_host + relay_port (142-168 are upstream's) */
++#define DIRTY_RELAY           173  /* network radio: relay_host + relay_port (142-172 are upstream's) */
  
  // Bits that actually affect config_io_export()'s output (storage/config_io.c).
  // Bookkeeping bits like DIRTY_LAST_TIME (rewritten by the continuous time-sync
-@@ -567,6 +570,7 @@ static const uint8_t s_config_export_bits[] = {
+@@ -577,6 +580,7 @@ static const uint8_t s_config_export_bits[] = {
      DIRTY_CQ_MSG2, DIRTY_CQ_SEL, DIRTY_ONBOARDED, DIRTY_FT8_FILT,
      DIRTY_WIFI_ENABLED, DIRTY_QMX_GPS, DIRTY_FREQ_KP_CALC,
-     DIRTY_QRZ_KEY, DIRTY_QRZ_LU_USER, DIRTY_QRZ_LU_PASS, DIRTY_EQSL_USER, DIRTY_EQSL_PSWD,
+     DIRTY_QRZ_KEY, DIRTY_QRZ_LU_USER, DIRTY_QRZ_LU_PASS, DIRTY_HQ_USER, DIRTY_HQ_PASS, DIRTY_EQSL_USER, DIRTY_EQSL_PSWD,
 +    DIRTY_RELAY,
      DIRTY_CL_URL, DIRTY_CL_KEY, DIRTY_CL_STATION,
      DIRTY_WF_BLACK, DIRTY_WF_CONTRAST, DIRTY_WF_BLEND, DIRTY_WF_WINDOW,
      DIRTY_DISP_FLIP, DIRTY_QMX_VOL, DIRTY_RX_AUD_VOL, DIRTY_CHARGE_LIM_EN,
-@@ -858,6 +862,10 @@ static void flush_task(void *arg)
+@@ -868,6 +872,10 @@ static void flush_task(void *arg)
          if (dirty_test(&dirty_local, DIRTY_QRZ_UPLOADED)) nvs_set_u32(s_nvs, KEY_QRZ_UPLOADED, snap->qrz_uploaded_n);
          if (dirty_test(&dirty_local, DIRTY_EQSL_USER))     nvs_set_str(s_nvs, KEY_EQSL_USER, snap->eqsl_user);
          if (dirty_test(&dirty_local, DIRTY_EQSL_PSWD))     nvs_set_str(s_nvs, KEY_EQSL_PSWD, snap->eqsl_pswd);
@@ -3805,9 +3805,9 @@ index 25a93c6a..405b49cb 100644
 +        }
          if (dirty_test(&dirty_local, DIRTY_QRZ_LU_USER))   nvs_set_str(s_nvs, KEY_QRZ_LU_USER, snap->qrz_lookup_user);
          if (dirty_test(&dirty_local, DIRTY_QRZ_LU_PASS))   nvs_set_str(s_nvs, KEY_QRZ_LU_PASS, snap->qrz_lookup_pass);
-         if (dirty_test(&dirty_local, DIRTY_EQSL_UPLOADED)) nvs_set_u32(s_nvs, KEY_EQSL_UPLOADED, snap->eqsl_uploaded_n);
-@@ -1242,6 +1250,8 @@ static void load_from_nvs(qmx_settings_t *out)
-     out->qrz_lookup_pass[0] = '\0';
+         if (dirty_test(&dirty_local, DIRTY_HQ_USER))       nvs_set_str(s_nvs, KEY_HQ_USER, snap->hamqth_user);
+@@ -1259,6 +1267,8 @@ static void load_from_nvs(qmx_settings_t *out)
+     out->hamqth_pass[0] = '\0';
      out->eqsl_user[0] = '\0';
      out->eqsl_pswd[0] = '\0';
 +    out->relay_host[0] = '\0';
@@ -3815,7 +3815,7 @@ index 25a93c6a..405b49cb 100644
      out->eqsl_uploaded_n = 0;
      out->cloudlog_url[0] = '\0';
      out->cloudlog_key[0] = '\0';
-@@ -1531,6 +1541,12 @@ static void load_from_nvs(qmx_settings_t *out)
+@@ -1557,6 +1567,12 @@ static void load_from_nvs(qmx_settings_t *out)
      out->eqsl_pswd[0] = '\0';
      sz = sizeof(out->eqsl_pswd);
      nvs_get_str(s_nvs, KEY_EQSL_PSWD, out->eqsl_pswd, &sz);
@@ -3828,7 +3828,7 @@ index 25a93c6a..405b49cb 100644
      nvs_get_u32(s_nvs, KEY_EQSL_UPLOADED, &out->eqsl_uploaded_n);
      out->cloudlog_url[0] = '\0';
      sz = sizeof(out->cloudlog_url);
-@@ -5687,3 +5703,13 @@ void settings_set_gps_grid_auto(const char *grid)
+@@ -5910,3 +5926,13 @@ void settings_set_gps_grid_auto(const char *grid)
      nvs_commit(s_nvs);
      xSemaphoreGive(s_mutex);
  }
@@ -3843,10 +3843,10 @@ index 25a93c6a..405b49cb 100644
 +    mark_dirty(DIRTY_RELAY);
 +}
 diff --git a/main/storage/settings.h b/main/storage/settings.h
-index 048480eb..302d916d 100644
+index 65485f90..5f55fa3e 100644
 --- a/main/storage/settings.h
 +++ b/main/storage/settings.h
-@@ -1072,6 +1072,10 @@ typedef struct {
+@@ -1110,6 +1110,10 @@ typedef struct {
      char     lotw_state[4];     // 2-letter US state, e.g. "VA"
      char     lotw_county[40];   // county name only, e.g. "Arlington"
      uint32_t lotw_uploaded_n;   // count of ADIF records already uploaded to LoTW
@@ -3857,7 +3857,7 @@ index 048480eb..302d916d 100644
  } qmx_settings_t;
  
  // Initialise the settings module. Opens an NVS handle. Safe to call
-@@ -1684,6 +1688,10 @@ void settings_set_qrz_uploaded_n(uint32_t n);
+@@ -1746,6 +1750,10 @@ void settings_set_qrz_uploaded_n(uint32_t n);
  void settings_set_eqsl_user(const char *user);
  void settings_set_eqsl_pswd(const char *pswd);
  
