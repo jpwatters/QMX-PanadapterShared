@@ -115,7 +115,12 @@ def main():
     s = socket.create_connection((args.host, args.port), timeout=5)
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     s.sendall(frame(PROTO_HELLO, b"QMXR/1 tx=1 txaudio=1 client=txaudio_test"))
-    t, hello = read_frame(s)
+    try:
+        t, hello = read_frame(s)
+    except (ConnectionError, socket.timeout) as e:
+        sys.exit("the relay closed the connection before answering HELLO (%s).\n"
+                 "That is what it does when the QMX is not on the NAS USB bus (powered off or "
+                 "unplugged) - look for 'not found on the NAS USB bus' in qmx-relay.log." % e)
     if t != PROTO_HELLO:
         sys.exit("unexpected first frame %d" % t)
     print("relay:", hello.decode(errors="replace"))
