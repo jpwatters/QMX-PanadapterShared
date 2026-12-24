@@ -143,6 +143,7 @@ static lv_obj_t *s_card_hint  = NULL;
 // Small always-present manual call-entry button, independent of the card's
 // own visibility (operator ask, 2026-11-09) - see its build site for why.
 static lv_obj_t *s_call_entry_btn = NULL;
+static lv_obj_t *s_page_log_btn = NULL, *s_page_clear_btn = NULL;
 
 // Manual callsign entry: tapping the card while nothing is heard or adopted
 // opens this (Gyula HA3HZ, groups.io 2026-11-06 - no way to key in a call you
@@ -1413,6 +1414,10 @@ static void next_clicked_cb(lv_event_t *e)
 
 // ---- manual callsign entry ---------------------------------------------------
 static void refresh_card(void);   // fwd - defined below, card redraw after adopt
+/* NULL = the CW page's own adopt; else another page borrows this window. */
+static void (*s_callentry_done)(const char *call);
+static lv_obj_t *s_callentry_save, *s_callentry_cancel;
+
 static void callentry_close(void)
 {
     if (s_callentry_modal) lv_obj_add_flag(s_callentry_modal, LV_OBJ_FLAG_HIDDEN);
@@ -1427,6 +1432,7 @@ static void callentry_save_cb(lv_event_t *e)
     for (char *p = buf; *p; p++) *p = (char)toupper((unsigned char)*p);
     callentry_close();
     if (!buf[0]) return;   // Cancel-by-emptying: nothing typed, adopt nothing
+    if (s_callentry_done) { s_callentry_done(buf); return; }
     cw_qso_adopt(buf);
     ESP_LOGI(TAG, "manual target entered: %s", buf);
     refresh_card();
@@ -1515,7 +1521,8 @@ static void callentry_build(void)
     lv_obj_set_style_text_color(ls, lv_color_hex(0xffffff), 0);
     lv_obj_set_style_text_font(ls, &lv_font_montserrat_24, 0);
     lv_obj_center(ls);
-    ui_kbd_set_buttons(btn_save, btn_cancel);
+    s_callentry_save = btn_save;
+    s_callentry_cancel = btn_cancel;
 
     s_callentry_kb = lv_keyboard_create(s_callentry_modal);
     style_edit_keyboard(s_callentry_kb);
@@ -1523,15 +1530,20 @@ static void callentry_build(void)
     lv_obj_add_event_cb(s_callentry_kb, callentry_kb_event_cb, LV_EVENT_CANCEL, NULL);
 }
 
-static void callentry_open(void)
+static void callentry_show(void (*done)(const char *call))
 {
     callentry_build();
+    s_callentry_done = done;
+    ui_kbd_set_buttons(s_callentry_save, s_callentry_cancel);
     lv_textarea_set_text(s_callentry_ta, "");
     lv_obj_remove_state(s_callentry_ta, LV_STATE_FOCUSED);
     lv_obj_add_flag(s_callentry_kb, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(s_callentry_modal, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_callentry_modal);
 }
+
+static void callentry_open(void) { callentry_show(NULL); }
+void cw_screen_view_call_entry(void (*done)(const char *call)) { callentry_show(done); }
 
 // Always-present affordance (operator ask, 2026-11-09): the station card
 // itself used to BE the "tap to enter a callsign" prompt whenever nothing
@@ -2084,10 +2096,32 @@ static void tk_set(lv_obj_t *lbl, const char *txt)
 }
 
 // ---- 500 ms refresh: ticker text, WPM readback, TX status -------------------
+/* Pen, Log and Clear sit just BELOW the frequency scale. The spectrum split is
+ * draggable, so the scale moves: a fixed height put the buttons on top of it
+ * (operator, 2026-12-22, twice). At a tall split they would reach the station
+ * card, so while the card is up they stand to the LEFT of it instead. */
+static void page_btns_place(void)
+{
+    if (!s_call_entry_btn || !s_page_log_btn || !s_page_clear_btn) return;
+    const int ticker_top = MID_H - TICKER_H - BANDPLAN_H;
+    int y = ui_get_spectrum_h() + 32 /* scale bar */ + 6;
+    if (y > ticker_top - 98) y = ticker_top - 98;
+    int right = MID_W - 40;                              /* the card's right edge */
+    if (s_card && !lv_obj_has_flag(s_card, LV_OBJ_FLAG_HIDDEN) && y + 94 > ticker_top - 132)
+        right -= 340;
+    static int last_y = -1, last_right = -1;             /* runs on a timer */
+    if (y == last_y && right == last_right) return;
+    last_y = y; last_right = right;
+    lv_obj_set_pos(s_call_entry_btn, right - 172, y);
+    lv_obj_set_pos(s_page_log_btn,   right - 120, y);
+    lv_obj_set_pos(s_page_clear_btn, right - 120, y + 50);
+}
+
 static void tick_cb(lv_timer_t *t)
 {
     (void)t;
     if (!s_shown) return;
+    page_btns_place();
 
     // Web-requested send, drained here rather than acted on directly by the
     // HTTP task - see cw_screen_view_request_send()'s header comment.
@@ -2624,17 +2658,14 @@ void cw_screen_view_init(lv_obj_t *parent)
     lv_label_set_long_mode(s_card_hint, LV_LABEL_LONG_DOT);
     lv_obj_align(s_card_hint, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
-    // Manual call-entry icon, directly above the card's right edge - same
-    // column, so it reads as belonging to the card without depending on the
-    // card being shown. Parented to s_container (not s_card): it must stay
-    // up when the card is hidden, which is the normal CQ/browsing state.
+    // Manual call-entry pen, Log and Clear above the card, laid out as on the
+    // PSK31 page (operator, 2026-12-22): pen left of Log on one row, Clear
+    // under Log. Parented to s_container (not s_card): they must stay up when
+    // the card is hidden, which is the normal CQ/browsing state.
     // 44x44 - the project's own measured touch-target minimum.
     s_call_entry_btn = lv_obj_create(s_container);
     lv_obj_set_size(s_call_entry_btn, 44, 44);
-    // T185: one row higher than before (-100, was -50). The Log button below
-    // took the row directly above the card - layout shown to the operator
-    // 2026-11-10 ("under the pen icon?").
-    lv_obj_set_pos(s_call_entry_btn, MID_W - 370 + 330 - 44,
+    lv_obj_set_pos(s_call_entry_btn, MID_W - 370 + 330 - 172,
                    MID_H - TICKER_H - BANDPLAN_H - 132 - 100);
     lv_obj_set_style_bg_color(s_call_entry_btn, lv_color_hex(0x1c2128), 0);
     lv_obj_set_style_bg_opa(s_call_entry_btn, LV_OPA_COVER, 0);
@@ -2650,14 +2681,14 @@ void cw_screen_view_init(lv_obj_t *parent)
     lv_obj_center(ce_icon);
 
     // T185 (Gyula HA3HZ, 2026-11-10): the Log window, one tap from the CW
-    // page. It was two - the drawer, then its "Log a contact" row. Under the
-    // pen, right-aligned with the card. 120x44, not a 44x44 icon: the
-    // operator measured 44x44 against his fingertip as too small (see the TX
-    // offset button above). Opens with the page's target station filled in.
+    // page. It was two - the drawer, then its "Log a contact" row. Right of the
+    // pen, right-aligned with the card. 120x44, not a 44x44 icon: the operator
+    // measured 44x44 against his fingertip as too small (see the TX offset
+    // button above). Opens with the page's target station filled in.
     lv_obj_t *blog = lv_obj_create(s_container);
     lv_obj_set_size(blog, 120, 44);
     lv_obj_set_pos(blog, MID_W - 370 + 330 - 120,
-                   MID_H - TICKER_H - BANDPLAN_H - 132 - 50);
+                   MID_H - TICKER_H - BANDPLAN_H - 132 - 100);
     lv_obj_set_style_bg_color(blog, lv_color_hex(0x1c2128), 0);
     lv_obj_set_style_bg_opa(blog, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(blog, lv_color_hex(0x555555), 0);
@@ -2674,12 +2705,11 @@ void cw_screen_view_init(lv_obj_t *parent)
     /* Clear (Mark Hammond N8MH, b3862dac): wipe the decoded text from the CW
      * page itself - it was only in the drawer ("Clear window") and the
      * browser. Same call as the drawer's, so the Tab5 and the browser clear
-     * together; the microSD transcript is not touched. Mark put it under his
-     * Log button; here the row under Log is the card, so it sits LEFT of Log
-     * on the same row, same size, 10 px apart. */
+     * together; the microSD transcript is not touched. Under Log, where Mark
+     * put it, same size. */
     lv_obj_t *bclr = lv_obj_create(s_container);
     lv_obj_set_size(bclr, 120, 44);
-    lv_obj_set_pos(bclr, MID_W - 370 + 330 - 120 - 10 - 120,
+    lv_obj_set_pos(bclr, MID_W - 370 + 330 - 120,
                    MID_H - TICKER_H - BANDPLAN_H - 132 - 50);
     lv_obj_set_style_bg_color(bclr, lv_color_hex(0x1c2128), 0);
     lv_obj_set_style_bg_opa(bclr, LV_OPA_COVER, 0);
@@ -2693,6 +2723,10 @@ void cw_screen_view_init(lv_obj_t *parent)
     lv_obj_set_style_text_color(lclr, lv_color_hex(0xffffff), 0);
     lv_obj_set_style_text_font(lclr, &lv_font_montserrat_22, 0);
     lv_obj_center(lclr);
+
+    s_page_log_btn = blog;
+    s_page_clear_btn = bclr;
+    page_btns_place();
 
     ESP_LOGI(TAG, "CW screen built");
 }

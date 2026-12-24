@@ -7927,6 +7927,84 @@ static esp_err_t wf_get_handler(httpd_req_t *req)
     return err;
 }
 
+/* GET /api/wspr_wf?seq=N - the WSPR page's waterfall for the browser.
+ * The spectrum WebSocket is paused on the WSPR page, as on FT8, so the browser
+ * needs its own feed. The Tab5's carpet is kept in wspr_rx.c; this serves the
+ * same bytes the Tab5 paints, so the two pictures cannot disagree.
+ *
+ * Little-endian: u32 seq, u16 rows, u16 cols, then rows x cols levels, NEWEST
+ * ROW FIRST (the Tab5's own order). 255 is WSPR_WF_MARK, a cycle-boundary line.
+ * When `seq` equals the current sequence the reply is the 8-byte header with
+ * rows = 0, so a poll with nothing new costs almost nothing. A full picture is
+ * 264 x 198 = 52 kB, built in PSRAM, never on the httpd stack. */
+static esp_err_t wspr_wf_get_handler(httpd_req_t *req)
+{
+    char query[32], val[16];
+    uint32_t have = 0xFFFFFFFFu;
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "seq", val, sizeof(val)) == ESP_OK)
+        have = strtoul(val, NULL, 10);
+
+    const uint32_t seq = wspr_rx_waterfall_seq();
+    const uint16_t cols = WSPR_WF_COLS;
+    const size_t img = (size_t)WSPR_WF_HIST_ROWS * WSPR_WF_COLS;
+    uint8_t *buf = heap_caps_malloc(8 + img, MALLOC_CAP_SPIRAM);
+    if (!buf) return httpd_resp_send_500(req);
+
+    uint16_t rows = 0;
+    if (seq != have && wspr_rx_get_waterfall(buf + 8)) rows = WSPR_WF_HIST_ROWS;
+    const uint32_t out_seq = seq;
+    memcpy(buf, &out_seq, 4);
+    memcpy(buf + 4, &rows, 2);
+    memcpy(buf + 6, &cols, 2);
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_send(req, (const char *)buf, 8 + (size_t)rows * cols);
+    free(buf);
+    return err;
+}
+
+/* GET /api/wspr_marks - the letters on the WSPR carpet (A, B, C... and '?'),
+ * for the browser's overlay. Raw data only: the browser finds the boundary
+ * lines in the image itself and applies the Tab5's rule (the k-th line from the
+ * top closes boundary_cycle - k * 120). `wf_seq` is the carpet sequence these
+ * belong to; the browser draws only when it equals the image it holds, so a
+ * letter cannot sit under a line of a different cycle. */
+static esp_err_t wspr_marks_get_handler(httpd_req_t *req)
+{
+    cJSON *root = cJSON_CreateObject();
+    if (!root) return httpd_resp_send_500(req);
+    cJSON_AddNumberToObject(root, "wf_seq", (double)wspr_rx_waterfall_seq());
+    const int64_t newest = wspr_rx_boundary_cycle();
+    cJSON_AddNumberToObject(root, "boundary_cycle", (double)newest);
+    cJSON *cycles = cJSON_AddArrayToObject(root, "cycles");
+    for (int k = 0; newest > 0 && k < 6; k++) {
+        wspr_mark_t m[WSPR_MARKS_MAX];
+        const int64_t cyc = newest - (int64_t)k * 120;
+        const int n = wspr_rx_get_marks_for_cycle(cyc, m, WSPR_MARKS_MAX);
+        if (n <= 0) continue;
+        cJSON *c = cJSON_CreateObject();
+        cJSON_AddNumberToObject(c, "cycle", (double)cyc);
+        cJSON *arr = cJSON_AddArrayToObject(c, "marks");
+        for (int i = 0; i < n; i++) {
+            cJSON *o = cJSON_CreateObject();
+            cJSON_AddNumberToObject(o, "hz", m[i].freq_hz);
+            char ch[2] = { m[i].ch, 0 };
+            cJSON_AddStringToObject(o, "ch", ch);
+            cJSON_AddItemToArray(arr, o);
+        }
+        cJSON_AddItemToArray(cycles, c);
+    }
+    char *out = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!out) return httpd_resp_send_500(req);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
+    cJSON_free(out);
+    return err;
+}
+
 static esp_err_t tone_get_handler(httpd_req_t *req)
 {
     int n_slots = 0, n_stations = 0;
@@ -9965,6 +10043,19 @@ static esp_err_t wspr_handler(httpd_req_t *req)
           cJSON_AddNumberToObject(root, "advised_dbm", wspr_tx_advised_dbm());
       } }
     cJSON_AddNumberToObject(root, "pa_voltage_x10", cat_get_pa_voltage_x10());
+    /* The wattage this voltage gives on THIS band, from the same calibration the
+     * Tab5 line uses ("PA 2.3 V = 200 mW"). Absent when the voltage or the band
+     * is not in the sweep: the browser then prints the voltage alone, never a
+     * guessed wattage. pa_dbm lets it use the Tab5 colours. */
+    { int pv = cat_get_pa_voltage_x10();
+      if (pv >= 0) {
+          const char *pb = adif_log_band_for_freq(cat_get_frequency());
+          uint16_t pw100;
+          if (pb && pb[0] && power_cal_watts_for_voltage(pb, (uint16_t)pv, &pw100)) {
+              cJSON_AddNumberToObject(root, "pa_w_x100", pw100);
+              cJSON_AddNumberToObject(root, "pa_dbm", power_cal_dbm_for_watts(pw100));
+          }
+      } }
     /* The web WSPR poll used to fetch the WHOLE /api/settings every 5 s just to
      * read this one flag - and every settings GET queued an RG; to the radio
      * (log audit 2026-09-13). Carried here instead. */
@@ -10745,6 +10836,14 @@ static const httpd_uri_t uri_wf_get = {
     .uri = "/api/wf", .method = HTTP_GET, .handler = wf_get_handler,
 };
 
+static const httpd_uri_t uri_wspr_wf_get = {
+    .uri = "/api/wspr_wf", .method = HTTP_GET, .handler = wspr_wf_get_handler,
+};
+
+static const httpd_uri_t uri_wspr_marks_get = {
+    .uri = "/api/wspr_marks", .method = HTTP_GET, .handler = wspr_marks_get_handler,
+};
+
 static const httpd_uri_t uri_tone_get = {
     .uri = "/api/tone", .method = HTTP_GET, .handler = tone_get_handler,
 };
@@ -11473,6 +11572,8 @@ esp_err_t webserver_start(void)
     reg(&uri_drawer_map_get);
     reg(&uri_drawer_map_post);
     reg(&uri_wf_get);
+    reg(&uri_wspr_wf_get);
+    reg(&uri_wspr_marks_get);
     reg(&uri_tone_get);
     reg(&uri_tone_post);
     reg(&uri_memory_get);
